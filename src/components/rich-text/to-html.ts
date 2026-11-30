@@ -159,39 +159,56 @@ const toItems = (nodes: Node[], skip = 0): InlineItem[] =>
       ~skip,
   }));
 
+export interface LexicalToHTMLOptions {
+  /**
+   * Whether the public site has a page at a site path (`/authors/foo/`). Internal links to a
+   * path without one render as their text only. Without it, every readable document links.
+   */
+  internalPathExists?: (path: string) => boolean;
+}
+
 /**
  * The link's URL: internal links (to a post, author or category) point to that page; custom
  * links keep their URL. Null when there is none or its scheme isn't allowed (javascript:,
  * data:, …): the link then renders as its text only.
  */
-const linkHref = (fields: LinkFields | undefined): string | null => {
+const linkHref = (
+  fields: LinkFields | undefined,
+  options: LexicalToHTMLOptions
+): string | null => {
   const href =
     fields?.linkType === 'internal'
-      ? internalLinkHref(fields.doc)
+      ? internalLinkHref(fields.doc, options.internalPathExists)
       : (fields?.url ?? null);
   return isSafeLinkUrl(href) ? href : null;
 };
 
-const linkToHTML = (node: Node, skip: number): string => {
-  const n = node as Node & { fields?: LinkFields };
-  const children = (n.children ?? []).map((child) =>
-    child.type === 'text'
-      ? { ...child, format: formatOf(child) & ~skip }
-      : child
-  );
-  const inner = inlineToHTML(toItems(children), linkToHTML);
-  const href = linkHref(n.fields);
-  if (href === null) return inner;
-  const target = n.fields?.newTab
-    ? ' target="_blank" rel="noopener noreferrer"'
-    : '';
-  return `<a${attr('href', href)}${target}>${inner}</a>`;
+type LinkToHTML = (node: Node, skip: number) => string;
+
+const createLinkToHTML = (options: LexicalToHTMLOptions): LinkToHTML => {
+  const linkToHTML: LinkToHTML = (node, skip) => {
+    const n = node as Node & { fields?: LinkFields };
+    const children = (n.children ?? []).map((child) =>
+      child.type === 'text'
+        ? { ...child, format: formatOf(child) & ~skip }
+        : child
+    );
+    const inner = inlineToHTML(toItems(children), linkToHTML);
+    const href = linkHref(n.fields, options);
+    if (href === null) return inner;
+    const target = n.fields?.newTab
+      ? ' target="_blank" rel="noopener noreferrer"'
+      : '';
+    return `<a${attr('href', href)}${target}>${inner}</a>`;
+  };
+  return linkToHTML;
 };
 
 /** Inline children of a paragraph-like node. Falls back to the generic converters for others. */
 const childrenToHTML = (
   node: Node,
-  nodesToHTML: (args: { nodes: SerializedLexicalNode[] }) => string[]
+  nodesToHTML: (args: { nodes: SerializedLexicalNode[] }) => string[],
+  linkToHTML: LinkToHTML
 ) => {
   const children = node.children ?? [];
   const inline = children.every((c) =>
@@ -317,24 +334,27 @@ const textContent = (node: Node): string =>
       ? '\n'
       : (node.children ?? []).map(textContent).join('');
 
-const buildConverters = (slugger: GithubSlugger): HTMLConverters => ({
+const buildConverters = (
+  slugger: GithubSlugger,
+  linkToHTML: LinkToHTML
+): HTMLConverters => ({
   text: ({ node }) => textToHTML(node as Node),
   linebreak: '<br>',
   tab: '\t',
   horizontalrule: '<hr>',
   paragraph: ({ node, nodesToHTML }) => {
-    const children = childrenToHTML(node as Node, nodesToHTML);
+    const children = childrenToHTML(node as Node, nodesToHTML, linkToHTML);
     return `<p>${children || '<br>'}</p>`;
   },
   heading: ({ node, nodesToHTML }) => {
     const n = node as Node & { tag?: string };
     const tag = /^h[1-6]$/.test(n.tag ?? '') ? n.tag : 'h2';
-    const children = childrenToHTML(n, nodesToHTML);
+    const children = childrenToHTML(n, nodesToHTML, linkToHTML);
     const id = slugger.slug(textContent(n));
     return `<${tag}${id ? attr('id', id) : ''}>${children}</${tag}>`;
   },
   quote: ({ node, nodesToHTML }) => {
-    const children = childrenToHTML(node as Node, nodesToHTML);
+    const children = childrenToHTML(node as Node, nodesToHTML, linkToHTML);
     return `<blockquote>\n<p>${children}</p>\n</blockquote>`;
   },
   list: ({ node, nodesToHTML }) => {
@@ -353,7 +373,7 @@ const buildConverters = (slugger: GithubSlugger): HTMLConverters => ({
       const kids = item.children ?? [];
       const nestedOnly =
         kids.length > 0 && kids.every((k) => k.type === 'list');
-      const html = childrenToHTML(item, nodesToHTML);
+      const html = childrenToHTML(item, nodesToHTML, linkToHTML);
       if (nestedOnly && items.length) {
         items[items.length - 1] = items[items.length - 1].replace(
           /<\/li>$/,
@@ -366,7 +386,7 @@ const buildConverters = (slugger: GithubSlugger): HTMLConverters => ({
     return `<${tag}${start}>\n${items.join('\n')}\n</${tag}>`;
   },
   listitem: ({ node, nodesToHTML }) =>
-    `<li>${childrenToHTML(node as Node, nodesToHTML)}</li>`,
+    `<li>${childrenToHTML(node as Node, nodesToHTML, linkToHTML)}</li>`,
   link: ({ node }) => linkToHTML(node as Node, 0),
   autolink: ({ node }) => linkToHTML(node as Node, 0),
   upload: ({ node }) => {
@@ -402,10 +422,14 @@ const buildConverters = (slugger: GithubSlugger): HTMLConverters => ({
  * panel. Legacy bodies pass it unchanged (`tests/sanitize-html.test.ts`, compare-bodies).
  */
 export function lexicalToHTML(
-  data: SerializedEditorState | null | undefined
+  data: SerializedEditorState | null | undefined,
+  options: LexicalToHTMLOptions = {}
 ): string {
   if (!data?.root) return '';
-  const converters = buildConverters(new GithubSlugger());
+  const converters = buildConverters(
+    new GithubSlugger(),
+    createLinkToHTML(options)
+  );
   const nodes = data.root.children as Node[];
   // One top-level node per line, like the old Markdown output (whitespace between blocks is
   // not significant).

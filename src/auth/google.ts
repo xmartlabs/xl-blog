@@ -346,7 +346,8 @@ const usesPayloadSessions = (config: CollectionConfig) =>
  * sessions) that one looks the user up by the token's email and, when there is none, creates
  * it from the token's claims, roles included. So a deleted user (e.g. an offboarded admin)
  * came back on their next request with their old token. This one never creates users: the
- * token must belong to an existing user (same id and email), otherwise it's ignored.
+ * token must belong to an existing user (same id and email), otherwise it's ignored. Tokens
+ * with a session id (`sid`, issued before password login was turned off) are ignored too.
  * With sessions on, the plugin's strategy (which checks the session id and never creates) is
  * used as is.
  */
@@ -382,6 +383,11 @@ export const createGoogleAuthStrategy = (
         claims.collection !== AUTH_COLLECTION
       )
         return { user: null };
+      // Tokens issued without sessions (Google sign-in with password login off) carry no
+      // `sid`. One with a `sid` was issued while sessions were on (password login, or Google
+      // sign-in before DISABLE_PASSWORD_LOGIN): logging out can no longer revoke it, so it
+      // stops working after the switch.
+      if (claims.sid !== undefined) return { user: null };
       const id = claims.id;
       const email = claims.email;
       if (

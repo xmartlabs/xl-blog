@@ -1,11 +1,48 @@
-import type { CollectionConfig } from 'payload';
+import type { CollectionConfig, PayloadRequest } from 'payload';
 
 import { blockDeleteIfUsedByPosts } from '../lib/delete-guards';
+import { authorPathSegment } from '../lib/post-utils';
 import {
   revalidateAfterChange,
   revalidateAfterDelete,
 } from '../lib/revalidate';
 import { admins, anyone, authenticated } from '../access';
+
+/**
+ * Author pages live at /authors/<authorPathSegment(slug)>/ (kebab case), so two slugs that
+ * kebab-case alike (`jane-doe`, `janeDoe`) would share one page. The `unique` index only
+ * covers the raw value; this rejects a slug whose page segment is empty or already taken by
+ * another author. Slugs are not re-normalized: legacy ids like `mtnBarreto` save unchanged.
+ * Skipped for the content import (`legacyImport`).
+ */
+export const validateAuthorSlug = async (
+  value: unknown,
+  { id, req }: { id?: number | string; req: PayloadRequest }
+): Promise<true | string> => {
+  if (req.context?.legacyImport) return true;
+  if (typeof value !== 'string' || !value.trim()) return 'Enter a slug.';
+  const segment = authorPathSegment(value);
+  if (!segment) {
+    return 'The slug needs at least one letter or digit, e.g. jane-doe.';
+  }
+  const { docs } = await req.payload.find({
+    collection: 'authors',
+    ...(id !== undefined ? { where: { id: { not_equals: id } } } : {}),
+    select: { slug: true },
+    depth: 0,
+    pagination: false,
+    req,
+  });
+  const clash = docs.find(
+    (author) =>
+      typeof author.slug === 'string' &&
+      authorPathSegment(author.slug) === segment
+  );
+  if (clash) {
+    return `Another author (${clash.slug}) already uses the page /authors/${segment}/. Choose a different slug.`;
+  }
+  return true;
+};
 
 export const Authors: CollectionConfig = {
   slug: 'authors',
@@ -41,6 +78,7 @@ export const Authors: CollectionConfig = {
       required: true,
       unique: true,
       index: true,
+      validate: validateAuthorSlug,
       admin: {
         description:
           'Used in /authors/<slug>/, e.g. jane-doe. Legacy ids (e.g. mtnBarreto) are kept as-is.',

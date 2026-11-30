@@ -17,6 +17,7 @@ import { admins, authenticated, authenticatedOrPublished } from '../access';
 import { postBlocks } from '../blocks';
 import { LINKABLE_COLLECTIONS } from '../components/rich-text/internal-links';
 import { authorIdOfUser } from '../lib/default-author';
+import { isValidThumbnailUrl } from '../lib/safe-url';
 import { slugify, toNoonUTC } from '../lib/slug';
 import {
   revalidateAfterDelete,
@@ -300,6 +301,14 @@ export const Posts: CollectionConfig = {
           'Old posts only: the image path, e.g. /images/foo.png. An uploaded thumbnail takes precedence.',
         // Only imported posts have one; new posts upload a thumbnail instead.
         condition: (data) => Boolean(data?.thumbnailUrl),
+      },
+      validate: (value: unknown, { req }: { req: PayloadRequest }) => {
+        if (isLegacyImport(req)) return true;
+        if (value === null || value === undefined || value === '') return true;
+        if (!isValidThumbnailUrl(value)) {
+          return 'Enter an image path like /images/foo.png or an http(s) URL.';
+        }
+        return true;
       },
     },
     {

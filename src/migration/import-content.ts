@@ -92,13 +92,13 @@ async function upsertBySlug(
         id: existing.docs[0].id,
         data,
         depth: 0,
-        context: { disableRevalidate: true },
+        context: { disableRevalidate: true, legacyImport: true },
       })
     : await payload.create({
         collection,
         data: { ...data, slug } as never,
         depth: 0,
-        context: { disableRevalidate: true },
+        context: { disableRevalidate: true, legacyImport: true },
       });
   return doc.id as number;
 }

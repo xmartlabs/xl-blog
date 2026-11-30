@@ -44,7 +44,7 @@ export default async function PostPage({ params }: Props) {
     if (!preview) return <NotFoundPage />;
   }
 
-  const body = renderPostBody(post);
+  const body = await renderPostBody(post);
   const relatedPosts = await getRelatedPosts(post);
   const seo = (
     <Seo

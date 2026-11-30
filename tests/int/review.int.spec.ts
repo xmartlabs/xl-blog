@@ -221,6 +221,20 @@ describe('Google login tokens (payload-oauth2 strategy replaced)', () => {
     });
     expect((await authenticate(token, withoutSessions())).user).toBeNull();
   });
+
+  it('without sessions: a token issued with a session (before the switch) is refused', async () => {
+    const email = `pre-switch-${run}@xmartlabs.com`;
+    const password = `pw-${run}-pre-switch`;
+    const user = await createUser(email, ['admin'], password);
+    // Password login with sessions on: the token carries a session id (`sid`).
+    const { token } = await payload.login({
+      collection: 'users',
+      data: { email, password },
+    });
+    expect((await authenticate(token!, payload)).user?.id).toBe(user.id);
+    // After DISABLE_PASSWORD_LOGIN=true, logging out can't revoke it: it must stop working.
+    expect((await authenticate(token!, withoutSessions())).user).toBeNull();
+  });
 });
 
 describe('password resets', () => {
@@ -637,5 +651,104 @@ describe('content import, run again', () => {
       depth: 0,
     });
     expect(stillDraft._status).toBe('draft');
+  });
+});
+
+describe('author slugs (author pages are /authors/<kebab-case slug>/)', () => {
+  /** The field error messages of a failed save (Payload's ValidationError). */
+  const fieldErrors = async (operation: Promise<unknown>) => {
+    const error = await operation.then(
+      () => null,
+      (err: unknown) => err as { data?: { errors?: { message: string }[] } }
+    );
+    expect(error).not.toBeNull();
+    return (error?.data?.errors ?? []).map((e) => e.message).join('\n');
+  };
+
+  it('refuses a slug whose page segment another author already has', async () => {
+    const first = await payload.create({
+      collection: 'authors',
+      data: { name: 'Jane Doe', slug: `jane-doe-${run}` },
+      ...as(editor),
+    });
+    for (const slug of [
+      `JaneDoe-${run}`,
+      `jane_doe_${run}`,
+      `Jane Doe ${run}`,
+    ]) {
+      expect(
+        await fieldErrors(
+          payload.create({
+            collection: 'authors',
+            data: { name: 'Jane Doe 2', slug },
+            ...as(editor),
+          })
+        )
+      ).toMatch(/already uses the page/);
+    }
+    // Its own slug doesn't clash with itself.
+    const updated = await payload.update({
+      collection: 'authors',
+      id: first.id,
+      data: { name: 'Jane Doe (edited)', slug: `jane-doe-${run}` },
+      ...as(editor),
+    });
+    expect(updated.slug).toBe(`jane-doe-${run}`);
+    // Renaming another author onto the same page is refused too.
+    const other = await payload.create({
+      collection: 'authors',
+      data: { name: 'John Doe', slug: `john-doe-${run}` },
+      ...as(editor),
+    });
+    expect(
+      await fieldErrors(
+        payload.update({
+          collection: 'authors',
+          id: other.id,
+          data: { slug: `janeDoe-${run}` },
+          ...as(editor),
+        })
+      )
+    ).toMatch(/already uses the page/);
+  });
+
+  it('refuses a slug with no letters or digits', async () => {
+    expect(
+      await fieldErrors(
+        payload.create({
+          collection: 'authors',
+          data: { name: 'Nobody', slug: '--_' },
+          ...as(editor),
+        })
+      )
+    ).toMatch(/at least one letter or digit/);
+  });
+
+  it('keeps legacy camel-case slugs as they are', async () => {
+    const legacy = await payload.create({
+      collection: 'authors',
+      data: { name: 'Legacy Camel', slug: `legacyCamel${run}` },
+      context: { ...ctx, legacyImport: true },
+    });
+    const saved = await payload.update({
+      collection: 'authors',
+      id: legacy.id,
+      data: { name: 'Legacy Camel (edited)' },
+      ...as(editor),
+    });
+    expect(saved.slug).toBe(`legacyCamel${run}`);
+    // The imported mtnBarreto (content import above) saves unchanged as well.
+    const { docs } = await payload.find({
+      collection: 'authors',
+      where: { slug: { equals: 'mtnBarreto' } },
+    });
+    expect(docs).toHaveLength(1);
+    const barreto = await payload.update({
+      collection: 'authors',
+      id: docs[0].id,
+      data: { name: docs[0].name, slug: 'mtnBarreto' },
+      ...as(editor),
+    });
+    expect(barreto.slug).toBe('mtnBarreto');
   });
 });

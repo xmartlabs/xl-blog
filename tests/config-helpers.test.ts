@@ -207,6 +207,58 @@ describe('links in post bodies', () => {
     ).toBe('<p>the link</p>');
   });
 
+  it('with internalPathExists, links only to pages that exist (else the text only)', () => {
+    const paths = new Set([
+      '/blog/hello-world/',
+      '/authors/mtn-barreto/',
+      '/categories/development/',
+    ]);
+    const internalPathExists = (path: string) => paths.has(path);
+    const render = (relationTo: string, slug: string) =>
+      lexicalToHTML(
+        linkBody({
+          linkType: 'internal',
+          doc: { relationTo, value: { id: 1, slug } },
+        }) as never,
+        { internalPathExists }
+      );
+    expect(render('posts', 'hello-world')).toBe(
+      '<p><a href="/blog/hello-world/">the link</a></p>'
+    );
+    expect(render('authors', 'mtnBarreto')).toBe(
+      '<p><a href="/authors/mtn-barreto/">the link</a></p>'
+    );
+    expect(render('categories', 'development')).toBe(
+      '<p><a href="/categories/development/">the link</a></p>'
+    );
+    // No published posts: no author or category page, no post page.
+    expect(render('authors', 'new-author')).toBe('<p>the link</p>');
+    expect(render('categories', 'empty-category')).toBe('<p>the link</p>');
+    expect(render('posts', 'scheduled-post')).toBe('<p>the link</p>');
+    expect(
+      internalLinkHref(
+        { relationTo: 'authors', value: { id: 2, slug: 'new-author' } },
+        internalPathExists
+      )
+    ).toBeNull();
+    // Custom links are not checked.
+    expect(
+      lexicalToHTML(
+        linkBody({ linkType: 'custom', url: '/authors/new-author/' }) as never,
+        { internalPathExists }
+      )
+    ).toBe('<p><a href="/authors/new-author/">the link</a></p>');
+  });
+
+  it('without internalPathExists, every readable document links (unchanged)', () => {
+    expect(
+      renderLink({
+        linkType: 'internal',
+        doc: { relationTo: 'authors', value: { id: 2, slug: 'new-author' } },
+      })
+    ).toBe('<p><a href="/authors/new-author/">the link</a></p>');
+  });
+
   it('drops unsafe URLs and keeps the text', () => {
     for (const url of [
       'javascript:alert(1)',

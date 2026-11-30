@@ -425,4 +425,41 @@ describe('password login', () => {
       payload.login({ collection: 'users', data: { email, password } })
     ).rejects.toThrow(/locked/i);
   });
+
+  it('only admins can unlock a locked account', async () => {
+    const email = `locked-admin-${run}@xmartlabs.com`;
+    const password = 'right-password-2';
+    await payload.create({
+      collection: 'users',
+      data: { email, password, roles: ['admin'] },
+      context: ctx,
+    });
+    for (let i = 0; i < 5; i++) {
+      await expect(
+        payload.login({
+          collection: 'users',
+          data: { email, password: 'wrong-password' },
+        })
+      ).rejects.toThrow();
+    }
+    // payload.unlock takes the caller through `req` (its options have no `user`).
+    const unlockAs = (user: User | null) =>
+      payload.unlock({
+        collection: 'users',
+        // Payload's type asks for a password too; unlock only uses the email.
+        data: { email } as { email: string; password: string },
+        overrideAccess: false,
+        req: { user: user ? { ...user, collection: 'users' } : null },
+        context: ctx,
+      });
+    await expect(unlockAs(editor)).rejects.toThrow();
+    await expect(unlockAs(null)).rejects.toThrow();
+    await expect(
+      payload.login({ collection: 'users', data: { email, password } })
+    ).rejects.toThrow(/locked/i);
+    await expect(unlockAs(admin)).resolves.toBe(true);
+    await expect(
+      payload.login({ collection: 'users', data: { email, password } })
+    ).resolves.toMatchObject({ user: { email } });
+  });
 });

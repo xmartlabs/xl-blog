@@ -188,6 +188,26 @@ export const getAuthorPages = async (): Promise<LinkList[]> =>
   authorPagesOf(await getPublishedPosts());
 
 /**
+ * Site paths of the pages an internal link can point to: published posts, authors and
+ * categories with listed posts (the same pages `getAuthorPages`/`getCategoryPages` build).
+ */
+export const internalPathsOf = (
+  posts: ListedPost[],
+  categories: Category[]
+): Set<string> =>
+  new Set([
+    ...posts.map((post) => `/blog/${post.slug}/`),
+    ...authorPagesOf(posts).map(({ segment }) => `/authors/${segment}/`),
+    ...categoryPagesOf(posts, categories).map(
+      ({ category }) => `/categories/${category}/`
+    ),
+  ]);
+
+/** `internalPathsOf` for the current published content. */
+export const getInternalPaths = async (): Promise<Set<string>> =>
+  internalPathsOf(await getPublishedPosts(), await getCategories());
+
+/**
  * Tags grouped by URL segment, so variants such as "AI" and "ai" share one page.
  * Tags whose segment is empty are skipped.
  */

@@ -39,12 +39,17 @@ const pathFor = (collection: string | undefined, slug: string) => {
 /**
  * Public URL of an internal link's document, or null when the document isn't populated (not
  * readable, e.g. an unpublished post for a visitor, or deleted) or not a linkable collection.
+ * With `pathExists`, also null when the site has no page at that URL (e.g. an author or
+ * category without published posts).
  */
 export function internalLinkHref(
-  doc: LinkDoc | null | undefined
+  doc: LinkDoc | null | undefined,
+  pathExists?: (path: string) => boolean
 ): string | null {
   const value = doc?.value;
   if (!value || typeof value !== 'object') return null;
   if (typeof value.slug !== 'string' || !value.slug) return null;
-  return pathFor(doc?.relationTo, value.slug);
+  const path = pathFor(doc?.relationTo, value.slug);
+  if (path === null || (pathExists && !pathExists(path))) return null;
+  return path;
 }

@@ -160,6 +160,10 @@ export const Users: CollectionConfig = {
     read: authenticated,
     update: adminsOrSelf,
     delete: admins,
+    // Unlocking an account locked by wrong passwords (POST /api/users/unlock) is for admins
+    // only. Payload's default lets any signed-in user unlock any account, e.g. the
+    // break-glass admin while someone is guessing its password.
+    unlock: admins,
   },
   fields: [
     {

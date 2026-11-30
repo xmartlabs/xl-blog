@@ -49,6 +49,20 @@ export function isSafeMediaUrl(value: unknown): value is string {
 }
 
 /**
+ * A post's legacy thumbnail URL (`thumbnailUrl`): a safe media URL (http(s) or a site path)
+ * that parses as a URL against the site, so the post page can use it as its `og:image`.
+ */
+export function isValidThumbnailUrl(value: unknown): value is string {
+  if (!isSafeMediaUrl(value)) return false;
+  try {
+    new URL(value, 'https://blog.xmartlabs.com');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * `src` of an embedded iframe or script: a same-origin path (`/images/…`) when
  * `allowSameOrigin`, or an https (or protocol-relative) URL on one of `origins`
  * (e.g. `https://www.youtube.com`).

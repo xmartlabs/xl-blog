@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { authCookieOptions } from '../src/auth/cookies';
 import {
+  createGoogleAuthStrategy,
   GOOGLE_USERINFO_URL,
   googleAuthPlugin,
   type GoogleAuthSettings,
@@ -490,5 +491,88 @@ describe('Google sign-in callback', () => {
     expect(result.user).toBeNull();
     expect(findByID).toHaveBeenCalled();
     expect(create).not.toHaveBeenCalled();
+  });
+});
+
+describe('createGoogleAuthStrategy without sessions (password login off)', () => {
+  const existingUser = {
+    id: 7,
+    email: 'jane.doe@xmartlabs.com',
+    roles: ['editor'],
+  };
+
+  const signToken = async (claims: Record<string, unknown>) => {
+    const { SignJWT } = await import('jose');
+    return new SignJWT(claims)
+      .setProtectedHeader({ alg: 'HS256' })
+      .setExpirationTime('1h')
+      .sign(new TextEncoder().encode('test-secret'));
+  };
+
+  const authenticate = async (token: string) => {
+    const findByID = vi.fn(async () => existingUser);
+    const payload = {
+      secret: 'test-secret',
+      config: {
+        auth: { jwtOrder: ['JWT', 'cookie'] },
+        cookiePrefix: 'payload',
+        csrf: [],
+      },
+      collections: {
+        users: {
+          config: {
+            slug: 'users',
+            auth: {
+              useSessions: true,
+              disableLocalStrategy: { enableFields: true },
+            },
+          },
+        },
+      },
+      findByID,
+      logger: { error: vi.fn(), warn: vi.fn() },
+    };
+    const strategy = createGoogleAuthStrategy(undefined);
+    const result = await strategy.authenticate({
+      headers: new Headers({ Authorization: `JWT ${token}` }),
+      payload: payload as never,
+    } as never);
+    return { result, findByID };
+  };
+
+  it('accepts a session-less token of an existing user (same id and email)', async () => {
+    const token = await signToken({
+      id: 7,
+      email: 'Jane.Doe@xmartlabs.com',
+      collection: 'users',
+    });
+    const { result } = await authenticate(token);
+    expect(result.user).toMatchObject({
+      id: 7,
+      collection: 'users',
+      _strategy: 'google',
+    });
+  });
+
+  it('rejects a token issued with a session (before password login was turned off)', async () => {
+    const token = await signToken({
+      id: 7,
+      email: 'jane.doe@xmartlabs.com',
+      collection: 'users',
+      sid: 'b6f1a8a2-0000-4000-8000-000000000000',
+    });
+    const { result, findByID } = await authenticate(token);
+    expect(result.user).toBeNull();
+    expect(findByID).not.toHaveBeenCalled();
+  });
+
+  it('rejects a token whose email no longer matches the user', async () => {
+    const token = await signToken({
+      id: 7,
+      email: 'someone.else@xmartlabs.com',
+      collection: 'users',
+    });
+    const { result } = await authenticate(token);
+    expect(result.user).toBeNull();
   });
 });

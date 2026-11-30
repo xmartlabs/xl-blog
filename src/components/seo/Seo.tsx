@@ -1,6 +1,8 @@
 import React from 'react';
 
-import { SITE } from '../../lib/site';
+import { absoluteSiteUrl, SITE } from '../../lib/site';
+
+const DEFAULT_IMAGE = '/images/og-thumbnail.png';
 
 interface SeoProps {
   /** Site-relative path of the page, e.g. `/blog/foo/`. */
@@ -20,8 +22,10 @@ export function Seo({ pathname, title, description, image }: SeoProps) {
   const seo = {
     title: title || SITE.title,
     description: description || SITE.description,
-    url: new URL(pathname, SITE.url).href,
-    image: new URL(image || '/images/og-thumbnail.png', SITE.url).href,
+    url: absoluteSiteUrl(pathname, '/'),
+    // An unparseable image URL (e.g. a bad legacy thumbnail URL) falls back to the default
+    // image instead of failing the page.
+    image: absoluteSiteUrl(image, DEFAULT_IMAGE),
   };
   return (
     <>
