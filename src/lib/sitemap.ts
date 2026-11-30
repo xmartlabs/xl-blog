@@ -1,23 +1,26 @@
 import 'server-only';
 
 import {
-  getAuthorPages,
-  getCategoryPages,
-  getHomePages,
+  authorPagesOf,
+  categoryPagesOf,
+  getCategories,
   getPublishedPosts,
-  getTags,
+  homePagesOf,
+  tagsOf,
 } from './posts';
 import { SITE } from './site';
 
 /** Every public page, as site-relative paths (the admin panel and API are excluded). */
 export async function getSitemapPaths(): Promise<string[]> {
-  const [homePages, categoryPages, posts, authors, tags] = await Promise.all([
-    getHomePages(),
-    getCategoryPages(),
+  // One query for the posts (React's `cache` doesn't dedupe inside route handlers).
+  const [posts, categories] = await Promise.all([
     getPublishedPosts(),
-    getAuthorPages(),
-    getTags(),
+    getCategories(),
   ]);
+  const homePages = homePagesOf(posts);
+  const categoryPages = categoryPagesOf(posts, categories);
+  const authors = authorPagesOf(posts);
+  const tags = tagsOf(posts);
   return [
     '/',
     ...homePages.slice(1).map((page) => `/page/${page.currentPage}/`),

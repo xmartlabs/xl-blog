@@ -4,7 +4,8 @@
 // Outputs: migration/legacy/posts.json and migration/legacy/bodies/<slug>.html, where each
 //          body is the exact source text between the `.bodyPostContainer` start and end tags.
 //
-// Usage: node scripts/snapshot-legacy.mjs
+// Usage: node scripts/snapshot-legacy.mjs   (in a checkout of the Astro site, commit 9c2b81e,
+//        after `npm run build`; see MIGRATION-TODO, "Content freeze")
 import {
   mkdirSync,
   readFileSync,
@@ -22,7 +23,10 @@ const blogsDir = join(root, 'blogs');
 const distDir = join(root, 'dist/blog');
 const outDir = join(root, 'migration/legacy');
 const bodiesDir = join(outDir, 'bodies');
-const EXPECTED = 175;
+// The number of posts in blogs/ (175 at the snapshot of commit 14ebb1e). When posts
+// published after the snapshot are brought in (MIGRATION-TODO, "Content freeze"), set
+// EXPECTED_POSTS to the new total.
+const EXPECTED = Number(process.env.EXPECTED_POSTS || 175);
 
 mkdirSync(bodiesDir, { recursive: true });
 

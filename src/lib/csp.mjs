@@ -40,8 +40,12 @@ const GTM = {
   frame: ['https://www.googletagmanager.com'],
 };
 
-/** Embeds used by post bodies: YouTube, Twitter/X, Instagram. */
-const EMBEDS = {
+/**
+ * Embeds used by post bodies: YouTube, Twitter/X, Instagram. The post-body sanitizer
+ * (src/components/rich-text/sanitize-html.ts) only keeps `<iframe>`/`<script>` elements whose
+ * `src` is on one of these origins, so this list is the single allowlist for both.
+ */
+export const EMBEDS = {
   script: ['https://platform.twitter.com', 'https://www.instagram.com'],
   frame: [
     'https://www.youtube.com',

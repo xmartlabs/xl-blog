@@ -14,8 +14,11 @@ import type {
   TableBlock,
   VideoBlock,
 } from '../../payload-types';
+import { isSafeLinkUrl, isSafeMediaUrl } from '../../lib/safe-url';
 import { extractYouTubeId } from '../../lib/youtube';
 import { highlightCode } from './highlight';
+import { internalLinkHref, type LinkFields } from './internal-links';
+import { sanitizeHtml } from './sanitize-html';
 
 /**
  * Lexical → HTML for the post body (`.bodyPostContainer`).
@@ -156,17 +159,33 @@ const toItems = (nodes: Node[], skip = 0): InlineItem[] =>
       ~skip,
   }));
 
+/**
+ * The link's URL: internal links (to a post, author or category) point to that page; custom
+ * links keep their URL. Null when there is none or its scheme isn't allowed (javascript:,
+ * data:, …): the link then renders as its text only.
+ */
+const linkHref = (fields: LinkFields | undefined): string | null => {
+  const href =
+    fields?.linkType === 'internal'
+      ? internalLinkHref(fields.doc)
+      : (fields?.url ?? null);
+  return isSafeLinkUrl(href) ? href : null;
+};
+
 const linkToHTML = (node: Node, skip: number): string => {
-  const n = node as Node & { fields?: { url?: string; newTab?: boolean } };
+  const n = node as Node & { fields?: LinkFields };
   const children = (n.children ?? []).map((child) =>
     child.type === 'text'
       ? { ...child, format: formatOf(child) & ~skip }
       : child
   );
+  const inner = inlineToHTML(toItems(children), linkToHTML);
+  const href = linkHref(n.fields);
+  if (href === null) return inner;
   const target = n.fields?.newTab
     ? ' target="_blank" rel="noopener noreferrer"'
     : '';
-  return `<a${attr('href', n.fields?.url ?? '')}${target}>${inlineToHTML(toItems(children), linkToHTML)}</a>`;
+  return `<a${attr('href', href)}${target}>${inner}</a>`;
 };
 
 /** Inline children of a paragraph-like node. Falls back to the generic converters for others. */
@@ -185,10 +204,14 @@ const childrenToHTML = (
 
 const mediaUrl = (value: unknown): string | null => {
   if (value && typeof value === 'object' && 'url' in value) {
-    return (value as Media).url ?? null;
+    return safeSrc((value as Media).url);
   }
   return null;
 };
+
+/** An image/video URL, or null when its scheme isn't http(s) (or it's empty). */
+const safeSrc = (url: string | null | undefined) =>
+  isSafeMediaUrl(url) ? url : null;
 
 const MEDIA_BASE_URL = (process.env.NEXT_PUBLIC_MEDIA_BASE_URL || '').replace(
   /\/+$/,
@@ -212,7 +235,7 @@ const videoToHTML = (fields: VideoBlock) => {
   const src =
     mediaUrl(fields.file) ??
     (fields.legacyName
-      ? `${MEDIA_BASE_URL || '/images'}/${fields.legacyName}`
+      ? safeSrc(`${MEDIA_BASE_URL || '/images'}/${fields.legacyName}`)
       : null);
   if (!src) return '';
   return `<video${attr('width', width)}${attr('height', height)}${attr('src', src)}${attr('title', title)} allowfullscreen="" controls=""></video>`;
@@ -220,7 +243,7 @@ const videoToHTML = (fields: VideoBlock) => {
 
 const imageGalleryToHTML = (fields: ImageGalleryBlock) => {
   const sources = (fields.images ?? [])
-    .map((image) => mediaUrl(image.image) ?? image.url)
+    .map((image) => mediaUrl(image.image) ?? safeSrc(image.url))
     .filter((src): src is string => Boolean(src));
   if (!sources.length) return '';
   if (fields.standalone) {
@@ -371,7 +394,13 @@ const buildConverters = (slugger: GithubSlugger): HTMLConverters => ({
   unknown: () => '',
 });
 
-/** Renders a post body (Lexical state) to the HTML that goes inside `.bodyPostContainer`. */
+/**
+ * Renders a post body (Lexical state) to the HTML that goes inside `.bodyPostContainer`.
+ *
+ * The result always goes through the allowlist sanitizer (`./sanitize-html.ts`): raw HTML
+ * blocks are written by any editor and the body is served on the same origin as the admin
+ * panel. Legacy bodies pass it unchanged (`tests/sanitize-html.test.ts`, compare-bodies).
+ */
 export function lexicalToHTML(
   data: SerializedEditorState | null | undefined
 ): string {
@@ -380,7 +409,7 @@ export function lexicalToHTML(
   const nodes = data.root.children as Node[];
   // One top-level node per line, like the old Markdown output (whitespace between blocks is
   // not significant).
-  return nodes
+  const html = nodes
     .map((node) =>
       convertLexicalToHTML({
         converters,
@@ -394,4 +423,7 @@ export function lexicalToHTML(
     )
     .filter(Boolean)
     .join('\n');
+  // The whole body at once: a raw HTML block may open an element that a later block closes,
+  // so sanitizing blocks one by one could change the structure.
+  return html ? sanitizeHtml(html) : '';
 }

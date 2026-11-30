@@ -166,7 +166,7 @@ export interface Post {
     [k: string]: unknown;
   } | null;
   /**
-   * Becomes the URL: blog.xmartlabs.com/blog/<slug>/. Filled from the title if empty. Changing it on a published post breaks old links.
+   * Becomes the URL: blog.xmartlabs.com/blog/<slug>/. Follows the title until the post is first published, unless you type your own. Changing it on a published post breaks old links.
    */
   slug: string;
   /**
@@ -202,6 +202,7 @@ export interface Post {
    */
   legacyReadingTime?: string | null;
   legacySourceFile?: string | null;
+  legacyImportedAt?: string | null;
   updatedAt: string;
   createdAt: string;
   _status?: ('draft' | 'published') | null;
@@ -284,6 +285,8 @@ export interface Media {
    * Describe what the image shows, for screen readers and search engines, e.g. “Team at the 2024 offsite”. For videos, a short title.
    */
   alt: string;
+  prefix?: string | null;
+  _objectKey?: string | null;
   updatedAt: string;
   createdAt: string;
   url?: string | null;
@@ -554,6 +557,7 @@ export interface PostsSelect<T extends boolean = true> {
   thumbnailUrl?: T;
   legacyReadingTime?: T;
   legacySourceFile?: T;
+  legacyImportedAt?: T;
   updatedAt?: T;
   createdAt?: T;
   _status?: T;
@@ -591,6 +595,8 @@ export interface CategoriesSelect<T extends boolean = true> {
  */
 export interface MediaSelect<T extends boolean = true> {
   alt?: T;
+  prefix?: T;
+  _objectKey?: T;
   updatedAt?: T;
   createdAt?: T;
   url?: T;
@@ -877,7 +883,7 @@ export interface TableBlock {
  */
 export interface HtmlEmbedBlock {
   /**
-   * Advanced: inserted into the page as-is. Mostly for content imported from the old blog, or embeds with no block of their own (e.g. a tweet or an iframe). Prefer the other blocks when one fits; broken HTML can break the page layout.
+   * Advanced: inserted into the page (scripts, event handlers and iframes from other sites are not allowed). Mostly for content imported from the old blog, or embeds with no block of their own (e.g. a tweet or an iframe). Prefer the other blocks when one fits; broken HTML can break the page layout.
    */
   html: string;
   id?: string | null;

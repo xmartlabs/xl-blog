@@ -9,12 +9,15 @@ import type {
 import {
   BlocksFeature,
   FixedToolbarFeature,
+  LinkFeature,
   lexicalEditor,
 } from '@payloadcms/richtext-lexical';
 
 import { admins, authenticated, authenticatedOrPublished } from '../access';
 import { postBlocks } from '../blocks';
+import { LINKABLE_COLLECTIONS } from '../components/rich-text/internal-links';
 import { authorIdOfUser } from '../lib/default-author';
+import { slugify, toNoonUTC } from '../lib/slug';
 import {
   revalidateAfterDelete,
   revalidatePostAfterChange,
@@ -24,11 +27,76 @@ import {
 const isLegacyImport = (req: PayloadRequest) =>
   Boolean(req.context?.legacyImport);
 
-const slugFromTitle: FieldHook = ({ value, data }) => {
-  if (typeof value === 'string' && value.trim()) return kebabCase(value);
-  if (typeof data?.title === 'string') return kebabCase(data.title);
+/** Whether the post has a published version (now or at any time in its history). */
+async function hasBeenPublished(id: number | string, req: PayloadRequest) {
+  const { totalDocs } = await req.payload.count({
+    collection: 'posts',
+    where: {
+      and: [{ id: { equals: id } }, { _status: { equals: 'published' } }],
+    },
+    req,
+  });
+  if (totalDocs > 0) return true;
+  const versions = await req.payload.countVersions({
+    collection: 'posts',
+    where: {
+      and: [
+        { parent: { equals: id } },
+        { 'version._status': { equals: 'published' } },
+      ],
+    },
+    req,
+  });
+  return versions.totalDocs > 0;
+}
+
+/**
+ * The slug (URL). Imported posts: kebabCase, as before (their slugs are stored and never
+ * re-derived). New posts:
+ * - empty → derived from the title (`slugify`: "iOS" → `ios`, no camel-case split);
+ * - until the post is first published, the slug follows the title as long as it is still the
+ *   one derived from the previous title (autosave stores it after the first keystrokes, so
+ *   without this it would freeze at e.g. `my`); once the editor types their own slug, it's
+ *   kept;
+ * - after the first publication it never changes on its own (old links keep working);
+ * - a value that didn't change is kept as-is (legacy slugs aren't re-normalized), and a save
+ *   that doesn't send the slug (e.g. the scheduled-publish job) keeps the stored one.
+ */
+const slugFromTitle: FieldHook = async ({ value, data, originalDoc, req }) => {
+  if (isLegacyImport(req)) {
+    if (typeof value === 'string' && value.trim()) return kebabCase(value);
+    if (typeof data?.title === 'string') return kebabCase(data.title);
+    return value;
+  }
+  const title =
+    typeof data?.title === 'string' ? data.title : originalDoc?.title;
+  const previous: unknown = originalDoc?.slug;
+  const incoming = value === undefined ? previous : value;
+  const current = typeof incoming === 'string' ? incoming.trim() : '';
+
+  if (current && current === previous) {
+    const stillDerived =
+      typeof originalDoc?.title === 'string' &&
+      previous === slugify(originalDoc.title);
+    if (
+      stillDerived &&
+      typeof title === 'string' &&
+      slugify(title) &&
+      originalDoc?.id !== undefined &&
+      !(await hasBeenPublished(originalDoc.id, req))
+    ) {
+      return slugify(title);
+    }
+    return previous;
+  }
+  if (current) return slugify(current) || current;
+  if (typeof title === 'string' && slugify(title)) return slugify(title);
   return value;
 };
+
+/** Post dates are stored as noon UTC of their day (see `toNoonUTC`). */
+const dateAtNoonUTC: FieldHook = ({ value, req }) =>
+  isLegacyImport(req) ? value : toNoonUTC(value);
 
 /**
  * Preview URLs are relative: the admin panel resolves them against its own origin, so they
@@ -126,7 +194,10 @@ export const Posts: CollectionConfig = {
       },
       editor: lexicalEditor({
         features: ({ defaultFeatures }) => [
-          ...defaultFeatures,
+          // Internal links: posts, authors and categories only (rendered as their public
+          // URL by the post renderer); never users or media.
+          ...defaultFeatures.filter((feature) => feature.key !== 'link'),
+          LinkFeature({ enabledCollections: [...LINKABLE_COLLECTIONS] }),
           FixedToolbarFeature(),
           BlocksFeature({ blocks: postBlocks }),
         ],
@@ -142,7 +213,7 @@ export const Posts: CollectionConfig = {
       admin: {
         position: 'sidebar',
         description:
-          'Becomes the URL: blog.xmartlabs.com/blog/<slug>/. Filled from the title if empty. Changing it on a published post breaks old links.',
+          'Becomes the URL: blog.xmartlabs.com/blog/<slug>/. Follows the title until the post is first published, unless you type your own. Changing it on a published post breaks old links.',
       },
       hooks: { beforeValidate: [slugFromTitle] },
     },
@@ -150,13 +221,14 @@ export const Posts: CollectionConfig = {
       name: 'publishedDate',
       type: 'date',
       required: true,
-      defaultValue: () => new Date().toISOString(),
+      defaultValue: () => toNoonUTC(new Date().toISOString()),
       admin: {
         position: 'sidebar',
         date: { pickerAppearance: 'dayOnly', displayFormat: 'MMMM d, yyyy' },
         description:
           'The date shown on the post; lists are sorted by it. Defaults to today. It doesn’t publish anything: to publish later, use Schedule Publish next to Publish.',
       },
+      hooks: { beforeValidate: [dateAtNoonUTC] },
     },
     {
       name: 'category',
@@ -247,6 +319,15 @@ export const Posts: CollectionConfig = {
       name: 'legacySourceFile',
       type: 'text',
       index: true,
+      admin: { hidden: true },
+    },
+    {
+      // Imported posts only: `updatedAt` of the version the content import wrote. A newer
+      // version means the post was edited in the CMS, so a re-run of the import skips it
+      // (src/migration/import-content.ts). Written by the import only.
+      name: 'legacyImportedAt',
+      type: 'date',
+      access: { create: () => false, update: () => false },
       admin: { hidden: true },
     },
   ],

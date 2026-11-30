@@ -1,5 +1,6 @@
 import type { CollectionConfig } from 'payload';
 
+import { blockDeleteIfUsedByPosts } from '../lib/delete-guards';
 import {
   revalidateAfterChange,
   revalidateAfterDelete,
@@ -22,6 +23,7 @@ export const Categories: CollectionConfig = {
     delete: admins,
   },
   hooks: {
+    beforeDelete: [blockDeleteIfUsedByPosts('category', 'category')],
     afterChange: [revalidateAfterChange],
     afterDelete: [revalidateAfterDelete],
   },

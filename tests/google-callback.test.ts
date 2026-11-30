@@ -427,9 +427,68 @@ describe('Google sign-in callback', () => {
       collections: [Users],
     } as Config)) as Config;
     const users = config.collections!.find((c) => c.slug === 'users')!;
-    expect(users.endpoints ?? []).toHaveLength(0);
+    // Only the collection's own endpoint (first-register disabled), nothing from the plugin.
+    expect((users.endpoints || []).map((e) => e.path)).toEqual([
+      '/first-register',
+    ]);
     expect(
       typeof users.auth === 'object' ? users.auth.strategies : undefined
     ).toBeUndefined();
+  });
+
+  it('replaces payload-oauth2’s strategy with one that never creates users', async () => {
+    const config = (await googleAuthPlugin({
+      clientId: 'id',
+      clientSecret: 'secret',
+      allowedDomain: 'xmartlabs.com',
+      serverURL: 'http://localhost:3000',
+    })({ collections: [Users] } as Config)) as Config;
+    const users = config.collections!.find((c) => c.slug === 'users')!;
+    const strategies =
+      typeof users.auth === 'object' ? (users.auth.strategies ?? []) : [];
+    expect(strategies.map((s) => s.name)).toEqual(['google']);
+    // payload-oauth2's strategy would call payload.create for an unknown user.
+    const create = vi.fn();
+    const findByID = vi.fn(async () => null);
+    const { SignJWT } = await import('jose');
+    const token = await new SignJWT({
+      id: 7,
+      email: 'gone@xmartlabs.com',
+      collection: 'users',
+      roles: ['admin'],
+    })
+      .setProtectedHeader({ alg: 'HS256' })
+      .setExpirationTime('1h')
+      .sign(new TextEncoder().encode('test-secret'));
+    const payload = {
+      secret: 'test-secret',
+      config: {
+        auth: { jwtOrder: ['JWT', 'cookie'] },
+        cookiePrefix: 'payload',
+        csrf: [],
+      },
+      collections: {
+        users: {
+          config: {
+            slug: 'users',
+            auth: {
+              useSessions: true,
+              disableLocalStrategy: { enableFields: true },
+            },
+          },
+        },
+      },
+      create,
+      find: vi.fn(async () => ({ docs: [] })),
+      findByID,
+      logger: { error: vi.fn(), warn: vi.fn() },
+    };
+    const result = await strategies[0].authenticate({
+      headers: new Headers({ Authorization: `JWT ${token}` }),
+      payload: payload as never,
+    } as never);
+    expect(result.user).toBeNull();
+    expect(findByID).toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
   });
 });

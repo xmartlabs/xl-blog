@@ -20,7 +20,7 @@ The Xmartlabs blog (https://blog.xmartlabs.com): a [Next.js 16](https://nextjs.o
 | `src/components/admin/`        | Admin panel branding: logo, nav icon, dashboard welcome panel. Styles: `src/app/(payload)/custom.scss`.                          |
 | `src/lib/`                     | Data access (`posts.ts`, Payload Local API), SEO helpers, sitemap, revalidation hooks, `safeInternalPath` (`redirects.ts`).      |
 | `src/auth/`                    | Google sign-in (`payload-oauth2`), domain check, password-login switch, break-glass admin seed.                                  |
-| `src/migrations/`              | Database migrations (run on every Vercel build).                                                                                 |
+| `src/migrations/`              | Database migrations (run by production builds on Vercel; see "Database migrations").                                             |
 | `public/`                      | Static files served at the site root. `public/images/…` holds every image of the old posts (`/images/foo.png`).                  |
 | `scripts/migrate-content.ts`   | One-off import of the old Markdown blog into Payload (see "Content migration").                                                  |
 | `migration/legacy/`            | Snapshot of the old site's rendered post bodies + metadata, the input of the import; also used for the old Jekyll URL redirects. |
@@ -38,7 +38,7 @@ npm run db:up                # Postgres 17 in Docker (docker-compose.yml)
 npm run dev                  # http://localhost:3000, admin at http://localhost:3000/admin
 ```
 
-In development the database schema is pushed automatically from the Payload config (no migrations needed). To get the real content locally, run the content migration (below).
+In development the database schema is pushed automatically from the Payload config (no migrations needed) because `.env` has `PAYLOAD_DB_PUSH=true` (from `.env.example`). Push is opt-in and never happens on Vercel, in CI, with `NODE_ENV=production`, or without that line, so scripts pointed at another database (e.g. the content import against production) only ever use migrations. To get the real content locally, run the content migration (below).
 
 **Integration tests** (`npm run test:int`, `tests/int/`) run the real Payload config against a separate database, `xlblog_test` on the same server (`TEST_DATABASE_URL` overrides it; its name must end in `_test`). The global setup drops, recreates and migrates it on every run (`payload migrate`, schema push off, like a deploy), so it never touches your `xlblog` data and can be left in place. Every assertion runs with `overrideAccess: false` and an explicit `user`, like the REST API does.
 
@@ -49,7 +49,7 @@ Other commands:
 | Command                           | What                                                                    |
 | --------------------------------- | ----------------------------------------------------------------------- |
 | `npm run build` / `npm start`     | Production build (needs the database: pages are generated from it).     |
-| `npm run ci`                      | `payload migrate` + `next build`. The Vercel build command.             |
+| `npm run ci`                      | `scripts/ci-migrate.mjs` (`payload migrate` on production/outside Vercel) + `next build`. The Vercel build command. |
 | `npm test`                        | Unit tests (Vitest, no database): Google sign-in, redirects, helpers.   |
 | `npm run test:int`                | Integration tests: access control on a real `xlblog_test` database.     |
 | `npm run test:e2e`                | End-to-end tests (Playwright) against the production build.             |
@@ -66,6 +66,7 @@ See `.env.example` for the full list with comments.
 | Variable                                    | Purpose                                                                                                                               |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `DATABASE_URL`                              | Postgres connection string. On Vercel the Neon integration sets it.                                                                   |
+| `PAYLOAD_DB_PUSH`                           | `true` → dev-mode schema push (local development only; ignored on Vercel, in CI and with `NODE_ENV=production`). Unset → migrations only. |
 | `PAYLOAD_SECRET`                            | Signs auth tokens. Long random string, different per environment.                                                                     |
 | `NEXT_PUBLIC_SERVER_URL`                    | Public URL without trailing slash, used for the Google OAuth redirect. On Vercel it falls back to the production domain / branch URL. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`  | Google OAuth client. Empty → no Google button (password login only).                                                                  |
@@ -74,7 +75,7 @@ See `.env.example` for the full list with comments.
 | `FIRST_ADMIN_EMAIL`, `FIRST_ADMIN_PASSWORD` | Break-glass admin, created on startup only while the users table is empty.                                                            |
 | `TEST_DATABASE_URL`                         | Optional, integration tests only. Default: `DATABASE_URL` with the database name `xlblog_test`.                                       |
 | `E2E_DATABASE_URL`, `E2E_PORT`              | Optional, e2e tests only. Default: `DATABASE_URL` with the database name `xlblog_e2e`; port 3003.                                     |
-| `BLOB_READ_WRITE_TOKEN`                     | Vercel Blob store for uploads. Empty → uploads go to `./media` on local disk.                                                         |
+| `BLOB_READ_WRITE_TOKEN`                     | Vercel Blob store for uploads. Empty → uploads go to `./media` on local disk. Files go under a folder per environment (`production/`, `preview/`, `local/`). |
 | `RESEND_API_KEY`, `EMAIL_FROM`              | Optional. Password-reset emails via [Resend](https://resend.com) from `EMAIL_FROM` (e.g. `Xmartlabs Blog <blog@xmartlabs.com>`, a domain verified in Resend). Unset → emails are only logged to the console. |
 | `CRON_SECRET`                               | Lets Vercel Cron run the jobs queue (scheduled publishing). Letters/digits only.                                                      |
 | `NEXT_PUBLIC_GTM_ID`                        | Google Tag Manager container. GTM is only added when set.                                                                             |
@@ -87,8 +88,9 @@ See `.env.example` for the full list with comments.
 - **Editors** (everyone by default): any @xmartlabs.com Google account gets an `editor` user on first sign-in. Editors can create, edit, publish and schedule posts, and add authors.
 - **Admins**: everything editors can do, plus deleting posts/authors, managing categories, and promoting/demoting users (Users → open the user → Roles).
 - **First admin**: Google sign-in always creates editors, so nobody can make themselves admin by logging in. The first admin comes from `FIRST_ADMIN_EMAIL` instead: on startup, **only while the users table is empty**, that user is created as admin (`src/auth/seedFirstAdmin.ts`). With password login on (default) it also needs `FIRST_ADMIN_PASSWORD`; with `DISABLE_PASSWORD_LOGIN=true` it's created without a password and that person becomes admin by signing in with Google as that address (sign-in matches users by email). Once any user exists, the variables do nothing. See "First admin in production" below.
-- **Password resets** ("Forgot password?" on the login page) only send an email when `RESEND_API_KEY` and `EMAIL_FROM` are set; otherwise the reset link is only written to the server log, and an admin resets the password from Users instead.
-- **Password login** is locked for 10 minutes after 5 wrong passwords. Once the real admins have signed in with Google, set `DISABLE_PASSWORD_LOGIN=true` in production: the login page then only shows the Google button and `/api/users/login` is refused. The break-glass account stays in the database (and works again if the variable is removed and the site redeployed). With password login off, a first admin seeded into an empty database gets no password: that person becomes admin by signing in with Google as `FIRST_ADMIN_EMAIL`. Note that payload-oauth2 only uses Payload's server-side sessions while the local strategy is on, so with password login off, signing out clears the cookie but can't revoke the token. To limit that, tokens then last 8 hours instead of 7 days (editors sign in with Google again after that); deleting the user still locks it out immediately.
+- **Password resets** ("Forgot password?" on the login page) are for admins only (the break-glass account): for any other email the form answers as usual but nothing is sent, and reset links of non-admins are refused (editors sign in with Google; a password would outlive their Google account). They only send an email when `RESEND_API_KEY` and `EMAIL_FROM` are set; otherwise the reset link is only written to the server log, and an admin resets the password from Users instead.
+- **No self-registration**: Payload's "create first user" form/endpoint is disabled (the first admin comes from `FIRST_ADMIN_EMAIL`), and a user created by an anonymous request (Google sign-in) is always an editor. If `FIRST_ADMIN_EMAIL` is set without `FIRST_ADMIN_PASSWORD` while password login is on, startup logs a warning: no admin would be created.
+- **Password login** is locked for 10 minutes after 5 wrong passwords. Once the real admins have signed in with Google, set `DISABLE_PASSWORD_LOGIN=true` in production: the login page then only shows the Google button and `/api/users/login` is refused. The break-glass account stays in the database (and works again if the variable is removed and the site redeployed). With password login off, a first admin seeded into an empty database gets no password: that person becomes admin by signing in with Google as `FIRST_ADMIN_EMAIL`. Note that payload-oauth2 only uses Payload's server-side sessions while the local strategy is on, so with password login off, signing out clears the cookie but can't revoke the token. To limit that, tokens then last 8 hours instead of 7 days (editors sign in with Google again after that); deleting the user still locks it out immediately (the token must match an existing user by id and email; payload-oauth2's own strategy, which re-created a missing user from the token, is replaced in `src/auth/google.ts`).
 
 ### First admin in production
 
@@ -117,8 +119,8 @@ Google only redirects to registered URIs, so Google sign-in works on production,
 ## Writing posts (bloggers)
 
 1. Open https://blog.xmartlabs.com/admin and click **Sign in with your Xmartlabs Google account**. The dashboard shows these steps too.
-2. **Posts → Create new** (or **New post** on the dashboard). Fill in the title (12+ characters), category, author (preselected when your user is linked to an author), 1–5 tags, a 16:9 thumbnail (at least 1600×900; set its focal point), and the body. The slug (URL `/blog/<slug>/`) is filled from the title; change it before publishing if needed.
-3. Body: rich text plus blocks (`+` or `/` menu): **Images (one or a row)**, **YouTube or video file** (any YouTube link — watch, youtu.be, shorts, embed — or the video id; or an uploaded MP4/WebM), **Table**, **Code**, **Raw HTML (advanced)** (mostly imported content; e.g. tweets or iframes; scripts in it are loaded once per page).
+2. **Posts → Create new** (or **New post** on the dashboard). Fill in the title (12+ characters), category, author (preselected when your user is linked to an author), 1–5 tags, a 16:9 thumbnail (at least 1600×900; set its focal point), and the body. The slug (URL `/blog/<slug>/`) follows the title until the post is first published ("iOS" → `ios`), unless you type your own; after publishing it no longer changes by itself. The date is stored as noon UTC of the chosen day (Montevideo time for "today").
+3. Body: rich text plus blocks (`+` or `/` menu): **Images (one or a row)**, **YouTube or video file** (any YouTube link — watch, youtu.be, shorts, embed — or the video id; or an uploaded MP4/WebM), **Table**, **Code**, **Raw HTML (advanced)** (mostly imported content; e.g. tweets or YouTube iframes). Raw HTML is sanitized when the page is rendered (allowlist in `src/components/rich-text/sanitize-html.ts`: no event handlers, inline scripts, `javascript:` links, or iframes/scripts from hosts other than YouTube, Twitter/X and Instagram); publishing HTML with such things fails with the list of what isn't allowed. Links can point to a URL or, as internal links, to another post, an author or a category.
 4. **Preview**: drafts autosave. The **Live Preview** tab shows the post next to the editor and updates as you type; **Preview** opens it in a new tab. Only signed-in users see drafts.
 5. **Publish** makes it live within seconds (the affected pages are regenerated). **Unpublish** takes it down.
 6. **Schedule**: next to Publish, choose **Schedule Publish** and pick a date/time. A cron job publishes due posts every 5 minutes.
@@ -127,11 +129,19 @@ Authors without an account are plain `authors` entries (name, slug, picture, pro
 
 **Linking a user to their author** (admins): Users → open the user → **Author** (sidebar). New posts that user creates then preselect that author. It is never linked automatically on Google sign-in, even when an author with the same name exists (names aren't unique and a wrong link would misattribute posts), so link new bloggers by hand after their first sign-in. Editors can't change their own link.
 
+**Deleting**: authors and categories that posts still use can't be deleted (move those posts first). Media files can only be deleted from the environment that uploaded them (a preview can't delete production's files).
+
 **Images**: new uploads get a `card` size (800×450, cropped around the focal point) for post cards and a `hero` size (1600 px wide) for the post page and its social image; images smaller than a size, videos and legacy URL-based images use the original file.
 
 ## Database migrations
 
-Development uses schema push; production runs migrations on every deploy (`npm run ci` = `payload migrate && next build`).
+Development uses schema push (`PAYLOAD_DB_PUSH=true` in `.env`); everything else uses migrations. Production deploys run them before building (`npm run ci` = `node scripts/ci-migrate.mjs && npm run build`):
+
+- `VERCEL_ENV=production`: `payload migrate` against the production database. If the database was ever schema-pushed (a `batch = -1` row in `payload_migrations`), `payload migrate` would ask for confirmation and exit 0 without migrating; `ci-migrate.mjs` fails the build instead. Fix such a database by hand (compare it with the migrations, then delete the `batch = -1` row).
+- **Preview builds don't migrate.** Each preview gets a Neon branch copied from production, so it has production's schema. A pull request that changes the schema needs its migration applied to its preview branch by hand (`DATABASE_URL=<the branch's connection string> npm run payload migrate`, connection string in Neon → Branches), then a redeploy; otherwise the preview fails on the missing columns.
+- Outside Vercel (local rehearsal, CI) `npm run ci` migrates.
+
+**Expand/contract.** Migrations run *before* `next build`, and the live deployment keeps serving the old code while the new one builds (and for good if the build fails). So one deploy may only make changes the old code tolerates: add tables, nullable columns or columns with defaults, indexes. Renames and drops go in two deploys: first add the new column and stop using the old one (the code reads/writes the new one), then drop the old one in a later deploy.
 
 When you change collections, fields or blocks:
 
@@ -140,19 +150,22 @@ npm run payload migrate:create <short-name>   # with the local DB up; writes src
 npm run generate:types                        # updates src/payload-types.ts
 ```
 
-Review and commit the migration with the code. The next Vercel build applies it to the Neon database before building.
+Review and commit the migration with the code. The next production build applies it to the Neon database before building. With push on, your local database already has the change (Payload records it as a dev push); `migrate:create` compares the config with the last migration's snapshot, not with the database.
 
 ## Content migration (one-off)
 
 ```sh
 npm run seed:migrate-content                                   # categories, authors, all 175 posts
 MIGRATE_ONLY=vytallink-app,a-look-back-at-2020 npm run seed:migrate-content
+npm run seed:migrate-content -- --force                        # also overwrite posts edited in the CMS
 npx payload run scripts/compare-bodies.ts                      # DB render vs migration/legacy/bodies: expect 175/175 exact
 ```
 
-The import is idempotent (upsert by slug) and publishes posts with their original dates. It reads `migration/legacy/posts.json` and `migration/legacy/bodies/<slug>.html` (the verified rendering of the old site) and `content/{authors,categories}/*.yml`. To run it against production, point `DATABASE_URL` at the production database (after `payload migrate`) and set `REVALIDATE_URL` (the site's origin) and `CRON_SECRET`: at the end the script calls `POST <site>/next/revalidate/` so pages pre-rendered while the database was empty (home, tags, sitemap) are regenerated. That endpoint also works on its own, for `Authorization: Bearer $CRON_SECRET` or a signed-in admin.
+The import publishes posts with their original dates and is safe to run again (`src/migration/import-content.ts`): posts are matched by their legacy file name; a post edited in the CMS since its import (any newer version, drafts included) is skipped unless `--force`; an unpublished post is never re-published; a slug taken by a post created in the CMS is skipped; existing authors and categories are kept unless `--force`. Posts imported before this rule existed have no import marker and are skipped without `--force`. It never pushes the schema (see "Database migrations"): run `payload migrate` first. It reads `migration/legacy/posts.json` and `migration/legacy/bodies/<slug>.html` (the verified rendering of the old site) and `content/{authors,categories}/*.yml`. To run it against production, point `DATABASE_URL` at the production database (after `payload migrate`) and set `REVALIDATE_URL` (the site's origin) and `CRON_SECRET`: at the end the script calls `POST <site>/next/revalidate/` so pages pre-rendered while the database was empty (home, tags, sitemap) are regenerated. That endpoint also works on its own, for `Authorization: Bearer $CRON_SECRET` or a signed-in admin.
 
 ## Deploy (Vercel)
+
+**Uploads (Vercel Blob)**: Production and Preview share one Blob store (one `BLOB_READ_WRITE_TOKEN`), so each environment writes under its own folder (`prefix` = `VERCEL_ENV`: `production/…`, `preview/…`; `local/…` elsewhere; `src/lib/blob-storage.ts`) and a preview upload can't overwrite a production file of the same name. Preview database branches still list production's media rows (stored with their `production` prefix): previews can show those files but not delete them. The stronger option is a second Blob store connected only to Preview (separate token, no shared files at all); the prefix keeps working either way. The storage plugin's fields (`prefix`, `_objectKey`) are always in the schema (`alwaysInsertFields`), with or without a token, so the database matches the migrations everywhere.
 
 `vercel.json` sets the framework, the build command `npm run ci`, and the scheduled-publishing cron (`/api/payload-jobs/run/` every 5 minutes; Vercel sends `Authorization: Bearer $CRON_SECRET`). Pages are statically generated at build time from the database and regenerated on demand when content changes (`src/lib/revalidate.ts`). See `MIGRATION-TODO.md` for the setup checklist.
 
@@ -160,6 +173,8 @@ The import is idempotent (upsert by slug) and publishes posts with their origina
 
 - **Login cookie**: Payload's `payload-token` cookie (password login and Google sign-in) is `HttpOnly`, `SameSite=Lax`, and `Secure` whenever the site URL (`NEXT_PUBLIC_SERVER_URL`, else the Vercel URL) is https (`src/auth/cookies.ts`). On http://localhost it isn't Secure, so local dev and the tests work.
 - **robots.txt** (`src/app/robots.ts`, rules in `src/lib/robots.mjs`): production (`VERCEL_ENV=production`, or outside Vercel at https://blog.xmartlabs.com) and localhost allow everything except `/admin`, `/api` and `/next/`, and list `Sitemap: https://blog.xmartlabs.com/sitemap-index.xml`. Vercel preview deployments (and production builds on an unknown host) get `Disallow: /` plus an `X-Robots-Tag: noindex, nofollow` header on every response (`next.config.mjs`). Both are decided at build time.
+- **Post bodies are sanitized** on render (`src/components/rich-text/sanitize-html.ts`, parse5 + `hast-util-sanitize`): the whole body, raw HTML blocks included, goes through an allowlist derived from the 175 legacy bodies (they pass unchanged: `tests/sanitize-html.test.ts`). `<iframe>`/`<script>` are only kept with a `src` on the embed hosts of the CSP (`EMBEDS` in `src/lib/csp.mjs`, the one list for both) or, for iframes, a same-origin path; links must be http(s), mailto, tel or relative (`src/lib/safe-url.ts`).
+- **CSRF**: Payload only accepts the login cookie from the site's own origins (`csrf` in `payload.config.ts`: `NEXT_PUBLIC_SERVER_URL`, the Vercel production/branch/deployment URLs, localhost in development) or same-site requests without an `Origin` (`Sec-Fetch-Site`). `serverURL` is deliberately not set (it would pin the admin to one host).
 - **Content Security Policy** (`src/lib/csp.mjs`, sent by `next.config.mjs`): **report-only** for now. The public site's policy allows the site itself, the embeds in posts (YouTube, Twitter/X widgets, Instagram), GTM/Google Analytics when `NEXT_PUBLIC_GTM_ID` is set, the host of `NEXT_PUBLIC_FORM_URL` (Typeform iframe), the Vercel Blob store (videos) and `https:` images (legacy posts show images from many hosts). The admin panel (`/admin`) has its own, more permissive policy (Monaco editor from jsDelivr, blob: workers, Vercel Blob client uploads) and `frame-ancestors 'none'`. Violations are reported to `POST /next/csp-report/` (`report-uri` for Firefox/Safari, `report-to` + `Reporting-Endpoints` for Chrome), which logs one `[csp] …` line per violation (query strings stripped) and stores nothing; search the Vercel logs for `[csp]`. Chrome only sends `report-to` reports to https endpoints, so locally use the page's `securitypolicyviolation` events (as the e2e test does) or the DevTools console.
   - `script-src` needs `'unsafe-inline'`: Next writes each statically generated page's React Server Components payload as inline `<script>` tags whose content changes per page and build, so hashes can't list them, and a nonce would need every page rendered per request (no static pages). `style-src` needs it for the `style` attributes in legacy post bodies.
   - **Switching to enforcing**: after a period of clean `[csp]` logs in production (GTM can load other tags configured in the container; add their hosts to `publicDirectives`), set `CSP_ENFORCE=true` in Vercel and redeploy. Check the site, the embeds, the "Let's talk" form and the admin (Live Preview, code fields, uploads) on a preview deployment first.

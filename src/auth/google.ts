@@ -1,9 +1,17 @@
 import crypto from 'node:crypto';
 
+import { jwtVerify } from 'jose';
 import { OAuth2Plugin } from 'payload-oauth2';
 import type { PluginTypes } from 'payload-oauth2';
-import { parseCookies } from 'payload';
-import type { Config, Endpoint, PayloadRequest, Plugin } from 'payload';
+import { extractJWT, parseCookies } from 'payload';
+import type {
+  AuthStrategy,
+  CollectionConfig,
+  Config,
+  Endpoint,
+  PayloadRequest,
+  Plugin,
+} from 'payload';
 
 import { safeInternalPath } from '../lib/redirects';
 import { resolveServerURL } from '../lib/server-url.mjs';
@@ -325,6 +333,110 @@ export const googlePluginOptions = (
   failureRedirect: () => LOGIN_ERROR_REDIRECT,
 });
 
+/** payload-oauth2's rule: Payload sessions are used while the local (password) strategy is on. */
+const usesPayloadSessions = (config: CollectionConfig) =>
+  typeof config.auth === 'object' &&
+  config.auth.useSessions === true &&
+  !config.auth.disableLocalStrategy;
+
+/**
+ * The `google` auth strategy (verifies the login token of a Google sign-in on each request).
+ *
+ * Replaces payload-oauth2's: with password login off (DISABLE_PASSWORD_LOGIN, no Payload
+ * sessions) that one looks the user up by the token's email and, when there is none, creates
+ * it from the token's claims, roles included. So a deleted user (e.g. an offboarded admin)
+ * came back on their next request with their old token. This one never creates users: the
+ * token must belong to an existing user (same id and email), otherwise it's ignored.
+ * With sessions on, the plugin's strategy (which checks the session id and never creates) is
+ * used as is.
+ */
+export const createGoogleAuthStrategy = (
+  pluginStrategy: AuthStrategy | undefined,
+  { usesSessions = usesPayloadSessions } = {}
+): AuthStrategy => ({
+  name: GOOGLE_STRATEGY,
+  authenticate: async (args) => {
+    const { headers, payload } = args;
+    const collection = payload.collections[AUTH_COLLECTION]?.config;
+    if (!collection) return { user: null };
+    if (usesSessions(collection)) {
+      return pluginStrategy
+        ? pluginStrategy.authenticate(args)
+        : { user: null };
+    }
+    try {
+      const token = extractJWT({ headers, payload });
+      if (!token) return { user: null };
+      let claims: Record<string, unknown>;
+      try {
+        ({ payload: claims } = await jwtVerify(
+          token,
+          new TextEncoder().encode(payload.secret),
+          { algorithms: ['HS256'] }
+        ));
+      } catch {
+        return { user: null };
+      }
+      if (
+        claims.collection !== undefined &&
+        claims.collection !== AUTH_COLLECTION
+      )
+        return { user: null };
+      const id = claims.id;
+      const email = claims.email;
+      if (
+        (typeof id !== 'string' && typeof id !== 'number') ||
+        typeof email !== 'string'
+      ) {
+        return { user: null };
+      }
+      const user = await payload.findByID({
+        collection: AUTH_COLLECTION,
+        id,
+        depth: typeof collection.auth === 'object' ? collection.auth.depth : 0,
+        disableErrors: true,
+        overrideAccess: true,
+      });
+      if (
+        !user ||
+        String((user as { email?: unknown }).email ?? '').toLowerCase() !==
+          email.toLowerCase()
+      ) {
+        return { user: null };
+      }
+      return {
+        user: {
+          ...user,
+          collection: AUTH_COLLECTION,
+          _strategy: GOOGLE_STRATEGY,
+        } as never,
+      };
+    } catch (error) {
+      payload.logger.error({ err: error }, 'Google auth strategy failed');
+      return { user: null };
+    }
+  },
+});
+
+/** Swaps payload-oauth2's `google` strategy for `createGoogleAuthStrategy`. */
+export const withSafeGoogleStrategy = (
+  collection: CollectionConfig
+): CollectionConfig => {
+  if (typeof collection.auth !== 'object') return collection;
+  const strategies = collection.auth.strategies ?? [];
+  const pluginStrategy = strategies.find((s) => s.name === GOOGLE_STRATEGY);
+  return {
+    ...collection,
+    auth: {
+      ...collection.auth,
+      strategies: [
+        ...strategies.filter((s) => s.name !== GOOGLE_STRATEGY),
+        createGoogleAuthStrategy(pluginStrategy),
+      ],
+    },
+  };
+};
+
 /**
  * Payload plugin: Google sign-in on the `users` collection. A no-op (fail closed: no
  * endpoints, no strategy, no button) unless every Google setting is present.
@@ -355,7 +467,7 @@ export const googleAuthPlugin =
       collections: withPlugin.collections?.map((collection) =>
         collection.slug === AUTH_COLLECTION
           ? {
-              ...collection,
+              ...withSafeGoogleStrategy(collection),
               endpoints: (collection.endpoints || []).map((endpoint) =>
                 endpoint.path === CALLBACK_PATH
                   ? {

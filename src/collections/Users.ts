@@ -1,5 +1,10 @@
 import { Forbidden } from 'payload';
-import type { CollectionBeforeChangeHook, CollectionConfig } from 'payload';
+import type {
+  CollectionBeforeChangeHook,
+  CollectionBeforeOperationHook,
+  CollectionConfig,
+  Endpoint,
+} from 'payload';
 
 import {
   admins,
@@ -10,6 +15,7 @@ import {
 } from '../access';
 import { authCookieOptions } from '../auth/cookies';
 import { LOCK_TIME_MS, MAX_LOGIN_ATTEMPTS } from '../auth/password-login';
+import { SEED_FIRST_ADMIN_CONTEXT } from '../auth/seedFirstAdmin';
 
 /**
  * Editors sign in with Google only: they can't give themselves a password or change their
@@ -27,6 +33,96 @@ const editorsKeepGoogleIdentity: CollectionBeforeChangeHook = ({
     data.email.toLowerCase() !== String(originalDoc?.email ?? '').toLowerCase();
   if (data.password || changesEmail) throw new Forbidden(req.t);
   return data;
+};
+
+/**
+ * Only the server's own code may create an admin without being signed in as one: the Local API
+ * (scripts, the import, tests) and the first-admin seed (`seedFirstAdmin` context). A user
+ * created through an endpoint by an anonymous request (Google sign-in, or Payload's
+ * first-register form) is never an admin, whatever the request says.
+ */
+const noAnonymousAdmins: CollectionBeforeChangeHook = ({
+  data,
+  operation,
+  req,
+}) => {
+  if (operation !== 'create' || req.user) return data;
+  if (req.payloadAPI === 'local' || req.context?.[SEED_FIRST_ADMIN_CONTEXT]) {
+    return data;
+  }
+  const roles = Array.isArray(data.roles)
+    ? data.roles.filter((role: unknown) => role !== 'admin')
+    : [];
+  data.roles = roles.length ? roles : ['editor'];
+  return data;
+};
+
+/**
+ * Password resets are for the break-glass admin only. Editors sign in with Google; a reset
+ * link would let them (or a former employee, after their Google account is gone) set a
+ * password and keep access.
+ *
+ * - forgot-password for anyone but an admin: the request "succeeds" as usual (so it doesn't
+ *   reveal which emails exist or their role) but no email is sent. With password login off
+ *   (DISABLE_PASSWORD_LOGIN), Payload refuses forgot/reset password for everyone already.
+ * - reset-password with a valid token of a non-admin (e.g. issued before this rule): refused.
+ * Admins can still set any user's password from Users (e.g. reset the break-glass account).
+ */
+const passwordResetsForAdminsOnly: CollectionBeforeOperationHook = async ({
+  args,
+  operation,
+  req,
+}) => {
+  if (operation === 'forgotPassword') {
+    const email =
+      typeof args.data?.email === 'string'
+        ? args.data.email.toLowerCase().trim()
+        : '';
+    const target = email
+      ? await req.payload.db.findOne({
+          collection: 'users',
+          where: { email: { equals: email } },
+          req,
+        })
+      : null;
+    if (!isAdminUser(target as never)) return { ...args, disableEmail: true };
+  }
+  if (operation === 'resetPassword') {
+    const token = args.data?.token;
+    const target =
+      typeof token === 'string' && token
+        ? await req.payload.db.findOne({
+            collection: 'users',
+            where: { resetPasswordToken: { equals: token } },
+            req,
+          })
+        : null;
+    if (target && !isAdminUser(target as never)) throw new Forbidden(req.t);
+  }
+  return args;
+};
+
+/**
+ * Payload's "create first user" endpoint (anyone can POST it while the users table is empty)
+ * is replaced: the first admin comes from FIRST_ADMIN_EMAIL (`seedFirstAdmin`), so an empty
+ * production database can't be claimed by whoever finds it first. Custom endpoints take
+ * precedence over Payload's own at the same path.
+ */
+const firstRegisterDisabled: Endpoint = {
+  path: '/first-register',
+  method: 'post',
+  handler: () =>
+    Response.json(
+      {
+        errors: [
+          {
+            message:
+              'Creating the first user here is disabled. The first admin is created from FIRST_ADMIN_EMAIL on startup.',
+          },
+        ],
+      },
+      { status: 403 }
+    ),
 };
 
 export const Users: CollectionConfig = {
@@ -51,8 +147,10 @@ export const Users: CollectionConfig = {
     cookies: authCookieOptions(),
   },
   hooks: {
-    beforeChange: [editorsKeepGoogleIdentity],
+    beforeOperation: [passwordResetsForAdminsOnly],
+    beforeChange: [editorsKeepGoogleIdentity, noAnonymousAdmins],
   },
+  endpoints: [firstRegisterDisabled],
   access: {
     // Any signed-in user can use the admin panel.
     admin: ({ req: { user } }) => Boolean(user),

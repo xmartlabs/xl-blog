@@ -3,7 +3,7 @@
  * them. Used by `redirects()` in next.config.mjs (plain JS: the config can't import TypeScript).
  *
  * Generated from the legacy post list (migration/legacy/posts.json): the date comes from the
- * file name and from the post's date (Jekyll used the latter when set), the name is the file
+ * file name (zero-padded, and as written when it has one-digit parts) and from the post's date (Jekyll used the latter when set), the name is the file
  * name without date/extension. Next matches redirect sources case-insensitively.
  */
 
@@ -43,10 +43,16 @@ export function legacyRedirects(posts, extra = EXTRA_LEGACY_REDIRECTS) {
   /** @type {Map<string, string>} */
   const redirects = new Map();
   for (const post of posts) {
-    const match = post.sourceFile.match(/^(\d{4})-(\d{2})-(\d{2})-(.+)\.mdx?$/);
+    // Jekyll accepts one-digit months/days in file names (`2019-06-3-…`) and publishes them
+    // zero-padded (`/2019/06/03/…`); old links may also use the name as written.
+    const match = post.sourceFile.match(
+      /^(\d{4})-(\d{1,2})-(\d{1,2})-(.+)\.mdx?$/
+    );
     if (!match) continue;
     const [, year, month, day, name] = match;
+    const pad = (/** @type {string} */ value) => value.padStart(2, '0');
     const dates = new Set([
+      `${year}/${pad(month)}/${pad(day)}`,
       `${year}/${month}/${day}`,
       post.date.replaceAll('-', '/'),
     ]);

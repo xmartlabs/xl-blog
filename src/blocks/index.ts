@@ -1,5 +1,11 @@
-import type { Block, PayloadRequest, TextFieldSingleValidation } from 'payload';
+import type {
+  Block,
+  CodeFieldValidation,
+  PayloadRequest,
+  TextFieldSingleValidation,
+} from 'payload';
 
+import { sanitizeHtmlReport } from '../components/rich-text/sanitize-html';
 import { isValidYouTubeInput } from '../lib/youtube';
 
 /**
@@ -204,6 +210,22 @@ export const CodeBlock: Block = {
   ],
 };
 
+/**
+ * Raw HTML is sanitized when the post is rendered (src/components/rich-text/sanitize-html.ts),
+ * whoever wrote it. This check tells the editor up front what would be removed instead of
+ * silently dropping it: publishing (and saving a draft, where Payload validates) fails with
+ * the list. Drafts that skip validation (autosave) still render sanitized.
+ */
+export const validateRawHtml: CodeFieldValidation = (value, { req }) => {
+  if ((req as PayloadRequest | undefined)?.context?.legacyImport) return true;
+  // A custom `validate` replaces the default `required` check.
+  if (typeof value !== 'string' || !value.trim())
+    return 'Add the HTML, or remove this block.';
+  const { removed } = sanitizeHtmlReport(value);
+  if (!removed.length) return true;
+  return `This HTML contains things that aren’t allowed and would be removed: ${removed.join(', ')}. Allowed: regular HTML with style attributes, links (http, https, mailto, tel), images, YouTube iframes and Twitter/X or Instagram embed scripts; no event handlers (onclick, onerror…), inline scripts or other sites’ iframes.`;
+};
+
 /** Raw HTML, for legacy markup (embeds, styled HTML) that has no native equivalent. */
 export const HtmlEmbedBlock: Block = {
   slug: 'htmlEmbed',
@@ -215,10 +237,11 @@ export const HtmlEmbedBlock: Block = {
       label: 'HTML',
       type: 'code',
       required: true,
+      validate: validateRawHtml,
       admin: {
         language: 'html',
         description:
-          'Advanced: inserted into the page as-is. Mostly for content imported from the old blog, or embeds with no block of their own (e.g. a tweet or an iframe). Prefer the other blocks when one fits; broken HTML can break the page layout.',
+          'Advanced: inserted into the page (scripts, event handlers and iframes from other sites are not allowed). Mostly for content imported from the old blog, or embeds with no block of their own (e.g. a tweet or an iframe). Prefer the other blocks when one fits; broken HTML can break the page layout.',
       },
     },
   ],

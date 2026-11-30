@@ -36,3 +36,41 @@ export function resolveServerURL(env = process.env) {
     (env.NODE_ENV !== 'production' ? 'http://localhost:3000' : '')
   ).replace(/\/+$/, '');
 }
+
+/**
+ * Origins allowed to use the login cookie for requests that carry an `Origin` header
+ * (Payload's `csrf` list): the site URL, every Vercel URL of the deployment (production
+ * domain, branch URL, per-deployment URL), and localhost outside production. Requests without
+ * `Origin` (navigations, cron with a Bearer header) are judged by `Sec-Fetch-Site` instead.
+ * @param {Env} [env]
+ * @returns {string[]}
+ */
+export function allowedOrigins(env = process.env) {
+  /** @type {Set<string>} */
+  const origins = new Set();
+  /** @param {string | undefined} value */
+  const add = (value) => {
+    if (!value?.trim()) return;
+    try {
+      const url = new URL(value.trim());
+      if (url.protocol === 'https:' || url.protocol === 'http:') {
+        origins.add(url.origin);
+      }
+    } catch {
+      // Not a URL: ignore.
+    }
+  };
+  add(resolveServerURL(env));
+  for (const host of [
+    env.VERCEL_PROJECT_PRODUCTION_URL,
+    env.VERCEL_BRANCH_URL,
+    env.VERCEL_URL,
+  ]) {
+    if (host?.trim()) add(`https://${host.trim()}`);
+  }
+  if (env.NODE_ENV !== 'production') {
+    add('http://localhost:3000');
+    add('http://127.0.0.1:3000');
+  }
+  return [...origins];
+}

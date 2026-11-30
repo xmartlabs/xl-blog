@@ -3,15 +3,17 @@ import { fileURLToPath } from 'url';
 
 import { postgresAdapter } from '@payloadcms/db-postgres';
 import { lexicalEditor } from '@payloadcms/richtext-lexical';
-import { vercelBlobStorage } from '@payloadcms/storage-vercel-blob';
 import { buildConfig } from 'payload';
 import sharp from 'sharp';
 
+import { blobStoragePlugin } from './lib/blob-storage';
 import { canRunJobs } from './lib/cron-auth';
+import { shouldPushSchema } from './lib/db-push';
+import { allowedOrigins } from './lib/server-url.mjs';
 import { emailAdapter, getEmailSettings } from './lib/email';
 import { getGoogleAuthSettings, googleAuthPlugin } from './auth/google';
 import { decidePasswordLogin, withPasswordLogin } from './auth/password-login';
-import { seedFirstAdmin } from './auth/seedFirstAdmin';
+import { firstAdminConfigWarning, seedFirstAdmin } from './auth/seedFirstAdmin';
 import { Authors } from './collections/Authors';
 import { Categories } from './collections/Categories';
 import { Media } from './collections/Media';
@@ -33,6 +35,11 @@ export default buildConfig({
   // which Payload would otherwise try to verify as a login token on every run and log
   // "Invalid Compact JWS". The cron secret is checked separately (src/lib/cron-auth.ts).
   auth: { jwtOrder: ['JWT', 'cookie'] },
+  // CSRF: the login cookie is only accepted from these origins (requests with an `Origin`
+  // header), or same-site requests without one (`Sec-Fetch-Site`). `serverURL` is left unset
+  // on purpose: it would make the admin call that one host, breaking it on the other Vercel
+  // URLs (e.g. the *.vercel.app production URL before the DNS cutover).
+  csrf: allowedOrigins(),
   admin: {
     user: Users.slug,
     importMap: {
@@ -100,22 +107,23 @@ export default buildConfig({
       // small so the build stays under the server's connection limit (Postgres: 100).
       max: process.env.NEXT_PHASE === 'phase-production-build' ? 3 : 10,
     },
-    // Dev: schema is pushed automatically. Production: `payload migrate` (npm run ci).
-    push: process.env.NODE_ENV !== 'production',
+    // Migrations everywhere, except local development with PAYLOAD_DB_PUSH=true (never on
+    // Vercel or in CI): see src/lib/db-push.ts.
+    push: shouldPushSchema(),
     migrationDir: path.resolve(dirname, 'migrations'),
   }),
   sharp,
   plugins: [
-    vercelBlobStorage({
-      enabled: Boolean(process.env.BLOB_READ_WRITE_TOKEN),
-      collections: { media: true },
-      clientUploads: true,
-      token: process.env.BLOB_READ_WRITE_TOKEN,
-    }),
+    // Vercel Blob (when BLOB_READ_WRITE_TOKEN is set), one folder per environment.
+    blobStoragePlugin(),
     googleAuthPlugin(googleAuth),
   ],
   onInit: async (payload) => {
     if (passwordLogin.warning) payload.logger.warn(passwordLogin.warning);
+    const firstAdminWarning = firstAdminConfigWarning(process.env, {
+      passwordLogin: passwordLogin.enabled,
+    });
+    if (firstAdminWarning) payload.logger.warn(firstAdminWarning);
     if (!email.enabled && email.warning) payload.logger.warn(email.warning);
     try {
       await seedFirstAdmin(payload, { passwordLogin: passwordLogin.enabled });

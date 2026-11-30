@@ -78,7 +78,8 @@ describe('video block rendering', () => {
     } as unknown as Parameters<typeof lexicalToHTML>[0]);
 
   it('embeds the same iframe for an id and for any link to it', () => {
-    const expected = `<iframe width="100%" height="560px" src="https://www.youtube.com/embed/${ID}" title="Xmartlabs" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen=""></iframe>`;
+    const expected = `<iframe width="100%" height="560px" src="https://www.youtube.com/embed/${ID}" title="Xmartlabs" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>`;
+    // (The sanitizer serializes boolean attributes without `=""`: same DOM.)
     expect(render(ID)).toBe(expected);
     expect(render(`https://youtu.be/${ID}`)).toBe(expected);
     expect(render(`https://www.youtube.com/shorts/${ID}`)).toBe(expected);

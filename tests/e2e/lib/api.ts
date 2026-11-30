@@ -9,10 +9,17 @@ import { ADMIN_STATE, BASE_URL, EDITOR_STATE, SEED } from './env';
 
 export type Role = 'editor' | 'admin' | 'anonymous';
 
-/** A REST client with the saved session of `role` (or none). Dispose it after use. */
+/**
+ * A REST client with the saved session of `role` (or none). Dispose it after use.
+ *
+ * It sends `Sec-Fetch-Site: same-origin`, as browsers do for the admin panel's requests:
+ * Payload's CSRF check (`csrf` in payload.config.ts) ignores the login cookie on requests
+ * that have neither an allowed `Origin` nor a same-site `Sec-Fetch-Site`.
+ */
 export const apiAs = (role: Role, options: { maxRedirects?: number } = {}) =>
   request.newContext({
     baseURL: BASE_URL,
+    extraHTTPHeaders: { 'Sec-Fetch-Site': 'same-origin' },
     storageState:
       role === 'editor'
         ? EDITOR_STATE
@@ -82,8 +89,8 @@ export const paragraph = (text: string) => ({
 });
 
 /**
- * A unique slug/title pair for a test post. Letters only: the slug field is kebab-cased
- * (lodash splits letters from digits, e.g. "e2e" → "e-2-e").
+ * A unique slug/title pair for a test post (letters only, so the slug is stable under any
+ * slug normalization).
  */
 export const uniquePost = (label: string) => {
   const id = Array.from({ length: 10 }, () =>

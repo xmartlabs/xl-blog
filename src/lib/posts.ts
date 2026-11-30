@@ -5,6 +5,12 @@ import { cache } from 'react';
 import type { Author, Category, Post } from '../payload-types';
 import { getPayloadClient } from './payload';
 import {
+  LISTED,
+  LIST_FIELDS,
+  PUBLISHED,
+  type ListedPost,
+} from './post-queries';
+import {
   asDoc,
   authorPathSegment,
   compareNodeOrder,
@@ -15,8 +21,7 @@ import {
 import { POSTS_PER_PAGE } from './site';
 
 export * from './post-utils';
-
-const PUBLISHED = { _status: { equals: 'published' } } as const;
+export type { ListedPost } from './post-queries';
 
 /**
  * Newest first. Same-day posts keep the old order (source file name, ascending); new posts
@@ -51,18 +56,22 @@ export async function getAllPostSlugs(): Promise<string[]> {
   return (await getPublishedPosts()).map((post) => post.slug);
 }
 
-/** Every published post (newest first), with category, author and thumbnail populated. */
-export const getPublishedPosts = cache(async (): Promise<Post[]> => {
+/**
+ * Every listed post (newest first), without the body, with category, author and thumbnail
+ * populated.
+ */
+export const getPublishedPosts = cache(async (): Promise<ListedPost[]> => {
   const payload = await getPayloadClient();
   const { docs } = await payload.find({
     collection: 'posts',
-    where: PUBLISHED,
+    where: LISTED,
     sort: NEWEST_FIRST,
+    select: LIST_FIELDS,
     pagination: false,
     depth: 1,
     overrideAccess: false,
   });
-  return docs;
+  return docs as ListedPost[];
 });
 
 /** Categories sorted by their `order` field. */
@@ -104,8 +113,9 @@ export const paginate = <T>(items: T[]) =>
     (_, i) => items.slice(i * POSTS_PER_PAGE, (i + 1) * POSTS_PER_PAGE)
   );
 
-const categorySlugOf = (post: Post) => asDoc<Category>(post.category)?.slug;
-const authorOf = (post: Post) => asDoc<Author>(post.author);
+const categorySlugOf = (post: ListedPost) =>
+  asDoc<Category>(post.category)?.slug;
+const authorOf = (post: ListedPost) => asDoc<Author>(post.author);
 
 export interface ListPage {
   posts: CardData[];
@@ -115,8 +125,8 @@ export interface ListPage {
 }
 
 /** Pages of the home list: `/` and `/page/<n>/`. */
-export const getHomePages = async (): Promise<ListPage[]> => {
-  const pages = paginate(await getPublishedPosts());
+export const homePagesOf = (allPosts: ListedPost[]): ListPage[] => {
+  const pages = paginate(allPosts);
   return pages.map((posts, i) => ({
     posts: posts.map(toCardData),
     currentPage: i + 1,
@@ -124,11 +134,15 @@ export const getHomePages = async (): Promise<ListPage[]> => {
   }));
 };
 
+export const getHomePages = async (): Promise<ListPage[]> =>
+  homePagesOf(await getPublishedPosts());
+
 /** One entry per page of every category that has posts. */
-export const getCategoryPages = async (): Promise<ListPage[]> => {
-  const posts = await getPublishedPosts();
-  const categories = await getCategories();
-  return categories.flatMap((category) => {
+export const categoryPagesOf = (
+  posts: ListedPost[],
+  categories: Category[]
+): ListPage[] =>
+  categories.flatMap((category) => {
     const categoryPosts = posts.filter(
       (post) => categorySlugOf(post) === category.slug
     );
@@ -141,7 +155,9 @@ export const getCategoryPages = async (): Promise<ListPage[]> => {
       posts: pagePosts.map(toCardData),
     }));
   });
-};
+
+export const getCategoryPages = async (): Promise<ListPage[]> =>
+  categoryPagesOf(await getPublishedPosts(), await getCategories());
 
 export interface LinkList {
   /** URL segment (`/authors/<segment>/`, `/tags/<segment>/`). */
@@ -152,9 +168,9 @@ export interface LinkList {
 }
 
 /** Authors with at least one published post, keyed by URL segment. */
-export const getAuthorPages = async (): Promise<LinkList[]> => {
+export const authorPagesOf = (posts: ListedPost[]): LinkList[] => {
   const groups = new Map<string, LinkList>();
-  for (const post of await getPublishedPosts()) {
+  for (const post of posts) {
     const author = authorOf(post);
     if (!author) continue;
     const segment = authorPathSegment(author.slug);
@@ -168,13 +184,16 @@ export const getAuthorPages = async (): Promise<LinkList[]> => {
   return [...groups.values()];
 };
 
+export const getAuthorPages = async (): Promise<LinkList[]> =>
+  authorPagesOf(await getPublishedPosts());
+
 /**
  * Tags grouped by URL segment, so variants such as "AI" and "ai" share one page.
  * Tags whose segment is empty are skipped.
  */
-export const getTags = async (): Promise<LinkList[]> => {
+export const tagsOf = (posts: ListedPost[]): LinkList[] => {
   const groups = new Map<string, LinkList>();
-  for (const post of await getPublishedPosts()) {
+  for (const post of posts) {
     for (const tag of new Set(post.tags ?? [])) {
       const segment = tagPathSegment(tag);
       if (!segment) continue;
@@ -191,6 +210,9 @@ export const getTags = async (): Promise<LinkList[]> => {
   return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name));
 };
 
+export const getTags = async (): Promise<LinkList[]> =>
+  tagsOf(await getPublishedPosts());
+
 /**
  * Up to 3 other published posts of the same category, in the old site's order (Gatsby's
  * `relatedPosts` resolver returned them in node order; see `compareNodeOrder`).
@@ -202,13 +224,17 @@ export async function getRelatedPosts(post: Post): Promise<CardData[]> {
   const { docs } = await payload.find({
     collection: 'posts',
     where: {
+      ...LISTED,
       category: { equals: category.id },
       id: { not_equals: post.id },
-      ...PUBLISHED,
     },
+    select: LIST_FIELDS,
     pagination: false,
     depth: 1,
     overrideAccess: false,
   });
-  return docs.sort(compareNodeOrder).slice(0, 3).map(toCardData);
+  return (docs as ListedPost[])
+    .sort(compareNodeOrder)
+    .slice(0, 3)
+    .map(toCardData);
 }
