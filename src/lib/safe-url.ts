@@ -63,20 +63,23 @@ export function isValidThumbnailUrl(value: unknown): value is string {
 }
 
 /**
- * `src` of an embedded iframe or script: a same-origin path (`/images/…`) when
- * `allowSameOrigin`, or an https (or protocol-relative) URL on one of `origins`
+ * `src` of an embedded iframe or script: a same-origin path under one of `sameOriginPaths`
+ * (e.g. `/images/`), or an https (or protocol-relative) URL on one of `origins`
  * (e.g. `https://www.youtube.com`).
+ *
+ * Same-origin paths are checked after the browser's own resolution (dot segments,
+ * `%2e`, backslashes), so `/images/../api/…` doesn't count as `/images/`.
  */
 export function isAllowedEmbedUrl(
   value: unknown,
   origins: readonly string[],
-  { allowSameOrigin = false }: { allowSameOrigin?: boolean } = {}
+  { sameOriginPaths = [] }: { sameOriginPaths?: readonly string[] } = {}
 ): boolean {
   if (typeof value !== 'string') return false;
   const url = cleanUrl(value);
   if (!url) return false;
   if (url.startsWith('/') && !url.startsWith('//') && !url.startsWith('/\\')) {
-    return allowSameOrigin;
+    return isSameOriginPathUnder(url, sameOriginPaths);
   }
   if (url.includes('\\')) return false;
   let parsed: URL;
@@ -90,5 +93,20 @@ export function isAllowedEmbedUrl(
     !parsed.username &&
     !parsed.password &&
     origins.includes(parsed.origin)
+  );
+}
+
+const SAME_ORIGIN_BASE = 'https://same-origin.invalid';
+
+function isSameOriginPathUnder(url: string, prefixes: readonly string[]) {
+  let parsed: URL;
+  try {
+    parsed = new URL(url, SAME_ORIGIN_BASE);
+  } catch {
+    return false;
+  }
+  return (
+    parsed.origin === SAME_ORIGIN_BASE &&
+    prefixes.some((prefix) => parsed.pathname.startsWith(prefix))
   );
 }

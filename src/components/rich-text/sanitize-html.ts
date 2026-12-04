@@ -31,12 +31,19 @@ import {
  * - links (`href`, `cite`): http(s), mailto, tel or relative; images/videos (`src`,
  *   `poster`): http(s) or relative. No `javascript:`, `data:`, … (`src/lib/safe-url.ts`);
  * - `<iframe>`: only with a `src` on the embed origins of the CSP (`EMBEDS.frame` in
- *   `src/lib/csp.mjs`) or a same-origin path; no `srcdoc`; otherwise removed;
+ *   `src/lib/csp.mjs`) or a same-origin path under `/images/` (legacy self-hosted videos);
+ *   no `srcdoc`; otherwise removed;
  * - `<script>`: only external, with a `src` on `EMBEDS.script` (Twitter/X, Instagram), and
  *   no inline code; otherwise removed;
  * - `style` attributes are kept (legacy posts use them) unless they contain
  *   `expression(`, `javascript:`, `url(` with a non-http(s) URL, `-moz-binding`, …
  */
+
+/**
+ * Same-origin paths an iframe may load. Legacy posts only frame videos under /images/; any
+ * other path (e.g. /api/…) would make a reader's browser send cookie-bearing requests there.
+ */
+const SAME_ORIGIN_FRAME_PATHS = ['/images/'];
 
 const GLOBAL_ATTRIBUTES = [
   'className',
@@ -249,7 +256,9 @@ function enforceRules(element: Element): boolean {
   if (element.tagName === 'iframe' || element.tagName === 'script') {
     const allowed =
       element.tagName === 'iframe'
-        ? isAllowedEmbedUrl(props.src, EMBEDS.frame, { allowSameOrigin: true })
+        ? isAllowedEmbedUrl(props.src, EMBEDS.frame, {
+            sameOriginPaths: SAME_ORIGIN_FRAME_PATHS,
+          })
         : isAllowedEmbedUrl(props.src, EMBEDS.script);
     if (!allowed) return false;
     // No inline script / fallback markup (whitespace is kept so the layout is unchanged).

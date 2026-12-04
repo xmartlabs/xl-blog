@@ -117,6 +117,8 @@ describe('post body sanitizer: attacks', () => {
     ],
     ['<iframe src="https://user@www.youtube.com/embed/x"></iframe>', /iframe/],
     ['<iframe src="//evil.com/x"></iframe>', /iframe|evil/],
+    ['<iframe src="/api/payload-jobs/run/"></iframe>', /iframe|payload-jobs/],
+    ['<iframe src="/images/../admin"></iframe>', /iframe|admin/],
     [
       '<video src="javascript:alert(1)" poster="javascript:alert(2)"></video>',
       /javascript/,
@@ -219,11 +221,18 @@ describe('URL rules', () => {
       isAllowedEmbedUrl('https://www.youtube.com.evil.com/', origins)
     ).toBe(false);
     expect(isAllowedEmbedUrl('/images/x.mp4', origins)).toBe(false);
-    expect(
-      isAllowedEmbedUrl('/images/x.mp4', origins, { allowSameOrigin: true })
-    ).toBe(true);
-    expect(
-      isAllowedEmbedUrl('/\\evil.com', origins, { allowSameOrigin: true })
-    ).toBe(false);
+    const images = { sameOriginPaths: ['/images/'] };
+    expect(isAllowedEmbedUrl('/images/x.mp4', origins, images)).toBe(true);
+    expect(isAllowedEmbedUrl('/\\evil.com', origins, images)).toBe(false);
+    for (const outside of [
+      '/api/payload-jobs/run/',
+      '/admin',
+      '/images',
+      '/images/../api/payload-jobs/run/',
+      '/images/%2e%2e/api/payload-jobs/run/',
+      '/images/..\\api/payload-jobs/run/',
+    ]) {
+      expect(isAllowedEmbedUrl(outside, origins, images), outside).toBe(false);
+    }
   });
 });
