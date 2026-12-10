@@ -7,27 +7,31 @@ import {
   setStatus,
   uniquePost,
 } from './lib/api';
-import { SEED } from './lib/env';
+import { ADMIN_STATE, EDITOR_STATE, SEED } from './lib/env';
 
 /**
- * Draft → publish → unpublish through the REST API as an editor, checking the public pages
- * after each step. Publishing revalidates the statically generated pages on demand
+ * Draft → publish → unpublish through the REST API (an editor writes the draft, an admin
+ * publishes it: only admins publish, src/lib/publishing.ts), checking the public pages after
+ * each step. Publishing revalidates the statically generated pages on demand
  * (src/lib/revalidate.ts); pages are regenerated on their next request.
  */
 
 const category = SEED.categories[1].slug;
 let editor: APIRequestContext;
+let admin: APIRequestContext;
 let anonymous: APIRequestContext;
-let postId: number | undefined;
+const created: number[] = [];
 
 test.beforeAll(async () => {
   editor = await apiAs('editor');
+  admin = await apiAs('admin');
   anonymous = await apiAs('anonymous');
 });
 
 test.afterAll(async () => {
-  if (postId) await deletePost(postId);
+  for (const id of created) await deletePost(id);
   await editor.dispose();
+  await admin.dispose();
   await anonymous.dispose();
 });
 
@@ -49,13 +53,13 @@ const expectPage = (
     })
     .toBe(true);
 
-test('an editor publishes and unpublishes a post', async () => {
+test('an editor writes a draft, an admin publishes and unpublishes it', async () => {
   const post = uniquePost('publish');
   const postPath = `/blog/${post.slug}/`;
 
   // 1. Draft: not public.
   const draft = await createDraft(editor, post, category);
-  postId = draft.id;
+  created.push(draft.id);
   expect(draft._status).toBe('draft');
 
   const missing = await pageText(postPath);
@@ -68,8 +72,15 @@ test('an editor publishes and unpublishes a post', async () => {
   expect(home.status).toBe(200);
   expect(home.html).not.toContain(post.title);
 
+  // The editor can't publish it.
+  const refused = await editor.patch(`/api/posts/${draft.id}/`, {
+    data: { _status: 'published' },
+  });
+  expect(refused.status()).toBe(403);
+  expect(await refused.text()).toMatch(/Only admins can publish/);
+
   // 2. Publish: the post page, the home page and its category page show it.
-  const { doc: published } = await setStatus(editor, draft.id, 'published');
+  const { doc: published } = await setStatus(admin, draft.id, 'published');
   expect(published._status).toBe('published');
   await expectPage(
     postPath,
@@ -87,8 +98,17 @@ test('an editor publishes and unpublishes a post', async () => {
     'lists the published post'
   );
 
+  // The editor can't unpublish it either.
+  expect(
+    (
+      await editor.patch(`/api/posts/${draft.id}/`, {
+        data: { _status: 'draft' },
+      })
+    ).status()
+  ).toBe(403);
+
   // 3. Unpublish: gone again.
-  const { doc: unpublished } = await setStatus(editor, draft.id, 'draft');
+  const { doc: unpublished } = await setStatus(admin, draft.id, 'draft');
   expect(unpublished._status).toBe('draft');
   await expectPage(
     postPath,
@@ -135,4 +155,32 @@ test('the 404 page works in the browser', async ({ page }) => {
   ).toBeVisible();
   await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
   expect(errors).toEqual([]);
+});
+
+test.describe('the post editor', () => {
+  test('shows Publish (and Schedule Publish) to admins only', async ({
+    browser,
+  }) => {
+    const draft = await createDraft(editor, uniquePost('buttons'));
+    created.push(draft.id);
+    const open = async (storageState: string) => {
+      const context = await browser.newContext({ storageState });
+      const page = await context.newPage();
+      await page.goto(`/admin/collections/posts/${draft.id}/`);
+      await expect(page.locator('#field-title')).toBeVisible({
+        timeout: 30_000,
+      });
+      return { context, page };
+    };
+
+    const asAdmin = await open(ADMIN_STATE);
+    await expect(asAdmin.page.locator('#action-save')).toBeVisible();
+    await asAdmin.context.close();
+
+    // The editor owns the draft (and can edit it) but gets no Publish button.
+    const asEditor = await open(EDITOR_STATE);
+    await expect(asEditor.page.locator('#field-title')).toBeEditable();
+    await expect(asEditor.page.locator('#action-save')).toHaveCount(0);
+    await asEditor.context.close();
+  });
 });

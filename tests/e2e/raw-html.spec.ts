@@ -87,13 +87,18 @@ test('nothing runs in the browser preview', async ({ browser }) => {
 });
 
 test('publishing it is refused with what isn’t allowed', async () => {
-  const response = await editor.patch(`/api/posts/${id}/`, {
+  // Only admins publish (an editor gets a 403 before validation).
+  const admin = await apiAs('admin');
+  const response = await admin.patch(`/api/posts/${id}/`, {
     data: { _status: 'published' },
   });
-  expect(response.status()).toBe(400);
+  const status = response.status();
+  const text = await response.text();
+  await admin.dispose();
+  expect(status).toBe(400);
   // The admin shows the field's message (the list of what isn't allowed) next to the block;
   // the REST error names the field.
-  expect(await response.text()).toMatch(/Content > HTML/);
+  expect(text).toMatch(/Content > HTML/);
 });
 
 test('the login cookie is ignored on cross-site requests (CSRF allowlist)', async () => {

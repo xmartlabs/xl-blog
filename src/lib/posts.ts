@@ -7,7 +7,7 @@ import { getPayloadClient } from './payload';
 import {
   LISTED,
   LIST_FIELDS,
-  PUBLISHED,
+  findPostBySlug,
   type ListedPost,
 } from './post-queries';
 import {
@@ -37,19 +37,7 @@ export async function getPostBySlug(
   slug: string,
   { draft = false }: { draft?: boolean } = {}
 ): Promise<Post | null> {
-  const payload = await getPayloadClient();
-  const { docs } = await payload.find({
-    collection: 'posts',
-    where: draft
-      ? { slug: { equals: slug } }
-      : { slug: { equals: slug }, ...PUBLISHED },
-    limit: 1,
-    depth: 2,
-    draft,
-    // Draft reads are only requested after checking the signed-in user (see the post page).
-    overrideAccess: draft,
-  });
-  return docs[0] ?? null;
+  return findPostBySlug(await getPayloadClient(), slug, { draft });
 }
 
 export async function getAllPostSlugs(): Promise<string[]> {

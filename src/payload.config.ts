@@ -9,6 +9,7 @@ import sharp from 'sharp';
 import { blobStoragePlugin } from './lib/blob-storage';
 import { canRunJobs } from './lib/cron-auth';
 import { shouldPushSchema } from './lib/db-push';
+import { uploadBodyLimits } from './lib/upload-limits';
 import { allowedOrigins } from './lib/server-url.mjs';
 import { emailAdapter, getEmailSettings } from './lib/email';
 import { getGoogleAuthSettings, googleAuthPlugin } from './auth/google';
@@ -87,7 +88,7 @@ export default buildConfig({
   jobs: {
     // Scheduled publishing (posts: versions.drafts.schedulePublish) queues jobs that
     // /api/payload-jobs/run executes. `autoRun` needs a long-running server, so on Vercel a
-    // cron job (vercel.json, every 5 minutes) calls that endpoint with
+    // cron job (vercel.json, once an hour, so Neon can suspend in between) calls that endpoint with
     // `Authorization: Bearer $CRON_SECRET`, which Vercel adds when CRON_SECRET is set.
     access: { run: canRunJobs },
   },
@@ -113,6 +114,8 @@ export default buildConfig({
     migrationDir: path.resolve(dirname, 'migrations'),
   }),
   sharp,
+  // Uploads through the server (multipart): at most 50 MB per file (src/lib/upload-limits.ts).
+  upload: uploadBodyLimits,
   plugins: [
     // Vercel Blob (when BLOB_READ_WRITE_TOKEN is set), one folder per environment.
     blobStoragePlugin(),

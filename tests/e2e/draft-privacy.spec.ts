@@ -17,6 +17,7 @@ import { BASE_URL } from './lib/env';
  */
 
 let editor: APIRequestContext;
+let admin: APIRequestContext;
 let anonymous: APIRequestContext;
 const created: number[] = [];
 
@@ -31,13 +32,15 @@ const previewUrl = (slug: string) =>
 
 test.beforeAll(async () => {
   editor = await apiAs('editor');
+  admin = await apiAs('admin');
   anonymous = await apiAs('anonymous');
 
   created.push((await createDraft(editor, draftOnly)).id);
 
   const doc = await createDraft(editor, edited);
   created.push(doc.id);
-  await setStatus(editor, doc.id, 'published');
+  // Only admins publish; the editor then saves a draft over the published post.
+  await setStatus(admin, doc.id, 'published');
   await json(
     await editor.patch(`/api/posts/${doc.id}/?draft=true`, {
       data: { title: editedDraftTitle },
@@ -48,6 +51,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   for (const id of created) await deletePost(id);
   await editor.dispose();
+  await admin.dispose();
   await anonymous.dispose();
 });
 

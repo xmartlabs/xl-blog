@@ -8,22 +8,22 @@ Work left before the new blog (branch `nextjs-payload`, [PR #371](https://github
 2. **Content freeze** (section below): stop publishing in Decap, bring in anything published on `main` after the snapshot, port or close the open content PRs.
 3. First deploy from `nextjs-payload`: content import, cron check, parity test against the `vercel.app` URL.
 4. DNS cutover: point `blog.xmartlabs.com` to Vercel.
-5. **Only then merge PR #371** into `main`, and switch Vercel's Production Branch to `main`. Don't merge earlier: Netlify still deploys `main` to the live site and can't build this app.
+5. Create the `legacy-gatsby` branch from `main` (see "Rollback"), then **merge PR #371** into `main`, and switch Vercel's Production Branch to `main`. Don't merge earlier: Netlify still deploys `main` to the live site and can't build this app.
 6. After 2 weeks without problems (the CMS stays frozen until then, see "Rollback window"): turn off the Netlify site, Netlify Identity and Git Gateway, and delete `netlify.toml` (it makes Netlify skip every build of this codebase, so its last Gatsby deploy stays up as the rollback and PR deploy previews don't fail).
 
 ## Vercel setup (needs someone with access)
 
 - [ ] Vercel project linked to `xmartlabs/xl-blog` (Pro team). Framework Next.js; `vercel.json` already sets the build command `npm run ci` and the cron job. Node.js version 24.x in Project Settings → Build. **Production Branch = `nextjs-payload`** (Settings → Git) until the cutover, then `main`.
 - [ ] **Neon Postgres** from the Vercel Marketplace (Free plan is enough: the database is ~22 MB), connected to Production and Preview (sets `DATABASE_URL`). In the Neon integration settings, enable **a database branch per preview deployment**, so previews (and their migrations) never touch production data. Neon's integration does this natively; no GitHub workflow or tokens are needed.
-- [ ] **Vercel Blob** store connected to the project (sets `BLOB_READ_WRITE_TOKEN`). New uploads go there; the old images stay in `public/images/`. Blob is paid from Pro's monthly credit; the blog's usage is a few cents at most. One store shared by Production and Preview is fine: uploads go under `production/` or `preview/` (`VERCEL_ENV`), and previews can't delete production's files. Stronger isolation: a second store connected to Preview only (README, "Deploy").
+- [ ] **Two Vercel Blob stores**: one connected to **Production only** and one to **Preview only** (each sets its own `BLOB_READ_WRITE_TOKEN`). Any PR's preview runs that PR's code, so it must never get the production token. New uploads go there; the old images stay in `public/images/`. Blob is paid from Pro's monthly credit; the blog's usage is a few cents at most. Trade-off: previews don't show media uploaded in production (their database branch lists the rows, the files are in the other store). Uploads also go under a `production/` or `preview/` folder (`VERCEL_ENV`), which keeps working if the stores are ever shared.
 - [ ] **Preview builds don't run migrations** (only production builds do, `scripts/ci-migrate.mjs`). A PR that adds a migration must apply it to its Neon preview branch by hand before its preview works (README, "Database migrations"). Migrations must be additive (expand/contract, AGENTS.md).
 - [ ] Don't set `PAYLOAD_DB_PUSH` in Vercel (it's ignored there anyway) or in any shell pointed at Neon.
 - [ ] Environment variables (Production and Preview): `PAYLOAD_SECRET` (different per environment), `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_ALLOWED_DOMAIN=xmartlabs.com`, `CRON_SECRET` (letters/digits), `NEXT_PUBLIC_GTM_ID`, `NEXT_PUBLIC_FORM_URL`, `FIRST_ADMIN_EMAIL`/`FIRST_ADMIN_PASSWORD` (production, for the first start; see README "First admin in production"). `NEXT_PUBLIC_SERVER_URL=https://blog.xmartlabs.com` for Production; for Preview either leave it empty (falls back to the branch URL) or set it to the one preview host registered in Google.
 - [ ] **Deployment Protection**: turn off Vercel Authentication for Preview deployments (or use shareable links), otherwise bloggers can't open previews and Google's OAuth callback can't reach the preview.
 - [ ] First production deploy: the build runs `payload migrate` on the empty Neon database, then builds an empty site, and the first admin is created from `FIRST_ADMIN_EMAIL`. Then run the content migration once against production: `npx vercel env pull .env.production.local`, then `DATABASE_URL=<neon url> CRON_SECRET=<prod secret> REVALIDATE_URL=https://<production host> npm run seed:migrate-content`. Run it from a shell **without** `PAYLOAD_DB_PUSH` (e.g. `env -u PAYLOAD_DB_PUSH …`, since your local `.env` has it; dotenv doesn't override variables already set, so `PAYLOAD_DB_PUSH=false npm run seed:migrate-content` also works): the import then uses the migrated schema and never pushes. Check afterwards that `npm run payload migrate:status` (same `DATABASE_URL`) lists every migration as run and no dev-push batch. The script ends by calling `/next/revalidate/`, so the pages pre-rendered while the database was empty (home, tags, sitemap) are regenerated without a redeploy. (Rehearsed locally on an empty database: migrate + build + import + revalidate → home 12 posts, 442 tags, sitemap 719 URLs.)
-- [ ] Cron: check after the first deploy that Project → Settings → Cron Jobs lists `/api/payload-jobs/run/` and that its invocations return 200 (401 = `CRON_SECRET` missing/mismatched). Crons only run on production deployments.
+- [ ] Cron: check after the first deploy that Project → Settings → Cron Jobs lists `/api/payload-jobs/run/` (hourly, `0 * * * *`) and that its invocations return 200 (401 = `CRON_SECRET` missing/mismatched). Crons only run on production deployments.
 - [ ] **Parity test against the deployment** before switching DNS: `BASE_NEW=https://<project>.vercel.app npm run test:parity` (tests/parity/README.md). Expect 0 unexpected differences, as locally.
-- [ ] Cutover: point `blog.xmartlabs.com` to Vercel (Cloudflare DNS). Keep the Netlify site for 2 weeks as a rollback.
+- [ ] Cutover: write down the current `blog.xmartlabs.com` DNS record (Cloudflare), then point it to Vercel. Keep the Netlify site for 2 weeks as a rollback ("Rollback" below).
 - [ ] **robots.txt at cutover**: the site now serves its own `/robots.txt` (allow all except `/admin`, `/api`, `/next/`, plus `Sitemap: https://blog.xmartlabs.com/sitemap-index.xml`). Today's live robots.txt comes from Cloudflare's **managed robots.txt / content signals** setting (only comments, no rules). Decide whether to keep it: if it stays on, Cloudflare prepends its content-signal block (and may add AI-crawler rules) to the site's file. After cutover, `curl https://blog.xmartlabs.com/robots.txt` and check that the `Disallow` and `Sitemap` lines are there; on a preview deployment check `Disallow: /` and the `X-Robots-Tag: noindex, nofollow` header.
 - [ ] **CSP**: the Content Security Policy is report-only. For a couple of weeks after cutover, check the Vercel logs for `[csp]` lines (the production GTM container may load other tags; the Typeform iframe wasn't tested locally), adjust `src/lib/csp.mjs`, then set `CSP_ENFORCE=true` (README, "Security headers").
 - [ ] Check in the browser on production that the `payload-token` cookie is `Secure` (DevTools → Application → Cookies) after signing in with Google and with the password.
@@ -76,7 +76,24 @@ Also update the expected counts that say 175 (`tests/sanitize-html.test.ts`, the
 
 ### Rollback window (2 weeks after the cutover)
 
-The CMS stays **frozen during the rollback window**: rolling back means pointing DNS back to Netlify, which serves the old site's last build; anything published or edited in Payload meanwhile doesn't exist there and would be lost from the public site (it stays in Neon, to be re-published after a second cutover). If posts must go out during the window, accept that a rollback hides them, or also add them to `main` (old site) by hand.
+The CMS stays **frozen during the rollback window**: rolling back means pointing DNS back to Netlify, which serves the old site's last build; anything published or edited in Payload meanwhile doesn't exist there and would be lost from the public site (it stays in Neon, to be re-published after a second cutover). If posts must go out during the window, accept that a rollback hides them, or also add them to the `legacy-gatsby` branch (old site) by hand.
+
+### Rollback
+
+Prepare (before merging PR #371):
+
+- [ ] Create a `legacy-gatsby` branch from `main` and push it (`git push origin origin/main:refs/heads/legacy-gatsby`). After the merge `main` can't rebuild the Gatsby site (`netlify.toml` skips every build), so set Netlify's production branch to `legacy-gatsby` (Site configuration → Build & deploy → Branches). Netlify then keeps its current deploy and can rebuild the old site from that branch if ever needed.
+- [ ] Keep the DNS record written down at cutover (Netlify's target) in the cutover thread.
+
+Who and when: the person running the cutover (named in #oper-xl-blog when the freeze is announced) decides, and tells the channel. Roll back when the new site is down or erroring (5xx) for more than ~15 minutes with no quick fix, when many public URLs or redirects are broken, or when content is wrong or missing at scale. Fix forward for anything smaller (a visual difference, one broken post, the admin while the public site works).
+
+Steps:
+
+1. Announce the rollback in #oper-xl-blog; the CMS stays frozen.
+2. In Cloudflare, point `blog.xmartlabs.com` back to the Netlify record written down at cutover. It's proxied, so it takes effect in about a minute.
+3. Check: `curl -sI https://blog.xmartlabs.com/ | grep -i server` shows Netlify, a post and an old Jekyll URL load, then purge Cloudflare's cache.
+4. Write down anything published or edited in Payload since the cutover: it's not on the old site (it stays in Neon).
+5. Fix the problem on Vercel, re-run the parity test against the `vercel.app` URL, and switch DNS again.
 
 ## Google sign-in
 
@@ -92,7 +109,7 @@ The CMS stays **frozen during the rollback window**: rolling back means pointing
 ## Verify on a deployed preview (not covered by the automated checks)
 
 - [x] Live preview with a signed-in user, the **Preview** button, and that logged-out visitors never see drafts: covered by the e2e tests (`tests/e2e/live-preview.spec.ts`, `draft-privacy.spec.ts`), and checked locally with a Google-signed-in user (2026-11-26), including a YouTube block in Live Preview.
-- [ ] Schedule a post from the admin UI and wait for the cron (the jobs endpoint + schedulePublish were tested locally with `CRON_SECRET`).
+- [ ] Schedule a post from the admin UI and wait for the hourly cron (the jobs endpoint + schedulePublish were tested locally with `CRON_SECRET`).
 - [ ] Create a post that uses every block and a **Blob** upload, publish it, see it on `/` and its category page, then unpublish it. (Publishing is covered by `tests/e2e/publishing.spec.ts`; video and image blocks were checked locally with local uploads; Blob uploads need the deployment.)
 
 ## Content and media

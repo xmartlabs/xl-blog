@@ -5,11 +5,20 @@
  * operation as a specific caller with `overrideAccess: false` and an explicit `user` (null for
  * an anonymous visitor), which is what the REST API and the admin panel do.
  */
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
 import config from '@payload-config';
-import { getPayload, type Payload } from 'payload';
+import { schedulePublishHandler } from '@payloadcms/ui/utilities/schedulePublishHandler';
+import { createLocalReq, getPayload, type Payload } from 'payload';
+import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import type { Author, Category, Post, User } from '@/payload-types';
+import { blobPrefix } from '@/lib/blob-storage';
+import { PUBLISH_DENIED } from '@/lib/publishing';
+import { UPLOAD_TOO_LARGE } from '@/lib/upload-limits';
+import type { Author, Category, Media, Post, User } from '@/payload-types';
 
 const ctx = { disableRevalidate: true };
 const run = Date.now().toString(36);
@@ -23,12 +32,15 @@ let editor: User;
 let otherEditor: User;
 let published: Post;
 let draft: Post;
+/** Media uploads of these tests go to a temporary folder, not the project's ./media. */
+let uploadDir: string | undefined;
 
 /** The user as Payload's auth strategies hand it to access functions. */
 const as = (user: User | null) => ({
   overrideAccess: false as const,
   user: user ? { ...user, collection: 'users' as const } : null,
-  context: ctx,
+  // A copy: some operations write to the context (restoreVersion sets isRestoringVersion).
+  context: { ...ctx },
 });
 const anonymous = () => as(null);
 
@@ -115,6 +127,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await payload?.destroy();
+  if (uploadDir) rmSync(uploadDir, { recursive: true, force: true });
 });
 
 describe('anonymous visitors', () => {
@@ -180,20 +193,34 @@ describe('anonymous visitors', () => {
 });
 
 describe('editors', () => {
-  it('can create, update and publish posts, and see drafts', async () => {
+  it('can create and autosave draft posts, and see drafts', async () => {
     const created = await payload.create({
       collection: 'posts',
       data: postData(`editor-${run}`, author.id),
       draft: true,
       ...as(editor),
     });
-    const updated = await payload.update({
+    expect(created._status).toBe('draft');
+    const autosaved = await payload.update({
       collection: 'posts',
       id: created.id,
-      data: { subtitle: 'Edited', _status: 'published' },
+      data: { subtitle: 'Autosaved' },
+      draft: true,
+      autosave: true,
       ...as(editor),
     });
-    expect(updated).toMatchObject({ subtitle: 'Edited', _status: 'published' });
+    expect(autosaved).toMatchObject({
+      subtitle: 'Autosaved',
+      _status: 'draft',
+    });
+    const saved = await payload.update({
+      collection: 'posts',
+      id: created.id,
+      data: { subtitle: 'Saved' },
+      draft: true,
+      ...as(editor),
+    });
+    expect(saved).toMatchObject({ subtitle: 'Saved', _status: 'draft' });
 
     const seen = await payload.findByID({
       collection: 'posts',
@@ -461,5 +488,663 @@ describe('password login', () => {
     await expect(
       payload.login({ collection: 'users', data: { email, password } })
     ).resolves.toMatchObject({ user: { email } });
+  });
+});
+
+/** The id of a relationship that may be populated. */
+const idOf = (value: unknown) =>
+  value && typeof value === 'object' ? (value as { id: unknown }).id : value;
+
+/** The rejection of `operation` (fails the test if it succeeds). */
+const rejection = async (operation: Promise<unknown>) => {
+  const error = await operation.then(
+    () => null,
+    (e: unknown) => e as { status?: number; message?: string }
+  );
+  expect(error, 'expected the operation to be refused').not.toBeNull();
+  return error!;
+};
+
+const createPost = (
+  label: string,
+  user: User | null,
+  extra: Record<string, unknown> = {},
+  authorId = author.id
+) =>
+  payload.create({
+    collection: 'posts',
+    data: { ...postData(`${label}-${run}`, authorId), ...extra },
+    draft: true,
+    ...(user ? as(user) : { context: { ...ctx } }),
+  });
+
+const publishAs = (user: User, id: number) =>
+  payload.update({
+    collection: 'posts',
+    id,
+    data: { _status: 'published' },
+    ...as(user),
+  });
+
+describe('publishing: only admins', () => {
+  it('editors cannot create a published post', async () => {
+    const error = await rejection(
+      payload.create({
+        collection: 'posts',
+        data: {
+          ...postData(`pub-create-${run}`, author.id),
+          _status: 'published',
+        },
+        ...as(editor),
+      })
+    );
+    expect(error.status).toBe(403);
+    expect(error.message).toBe(PUBLISH_DENIED);
+    const { totalDocs } = await payload.count({
+      collection: 'posts',
+      where: { slug: { equals: `pub-create-${run}` } },
+    });
+    expect(totalDocs).toBe(0);
+  });
+
+  it('a non-draft create by an editor is stored as a draft', async () => {
+    const post = await payload.create({
+      collection: 'posts',
+      data: postData(`plain-create-${run}`, author.id),
+      ...as(editor),
+    });
+    expect(post._status).toBe('draft');
+  });
+
+  it('a duplicate of a published post made by an editor is a draft', async () => {
+    const copy = await payload.duplicate({
+      collection: 'posts',
+      id: published.id,
+      data: { slug: `dup-${run}` },
+      ...as(editor),
+    });
+    expect(copy._status).toBe('draft');
+    expect(idOf(copy.createdBy)).toBe(editor.id);
+  });
+
+  it('editors cannot publish their own draft (with or without `draft`)', async () => {
+    const post = await createPost('pub-own', editor);
+    for (const draftArg of [false, true]) {
+      const error = await rejection(
+        payload.update({
+          collection: 'posts',
+          id: post.id,
+          data: { _status: 'published' },
+          draft: draftArg,
+          ...as(editor),
+        })
+      );
+      expect(error.status).toBe(403);
+      expect(error.message).toBe(PUBLISH_DENIED);
+    }
+    const stored = await payload.findByID({
+      collection: 'posts',
+      id: post.id,
+      depth: 0,
+    });
+    expect(stored._status).toBe('draft');
+  });
+
+  it('editors cannot publish in bulk', async () => {
+    const post = await createPost('pub-bulk', editor);
+    await rejection(
+      payload.update({
+        collection: 'posts',
+        where: { id: { equals: post.id } },
+        data: { _status: 'published' },
+        ...as(editor),
+      })
+    );
+    // Not even a non-draft bulk save (it writes main documents).
+    await rejection(
+      payload.update({
+        collection: 'posts',
+        where: { id: { equals: post.id } },
+        data: { subtitle: 'Bulk' },
+        ...as(editor),
+      })
+    );
+    // Bulk draft saves are fine.
+    const { docs, errors } = await payload.update({
+      collection: 'posts',
+      where: { id: { equals: post.id } },
+      data: { subtitle: 'Bulk draft' },
+      draft: true,
+      ...as(editor),
+    });
+    expect(errors).toEqual([]);
+    expect(docs[0]).toMatchObject({ subtitle: 'Bulk draft', _status: 'draft' });
+  });
+
+  it('editors cannot unpublish or change the live version directly', async () => {
+    const post = await createPost('unpub', editor);
+    await publishAs(admin, post.id);
+    for (const data of [
+      { _status: 'draft' as const },
+      { subtitle: 'Live edit' },
+    ]) {
+      const error = await rejection(
+        payload.update({
+          collection: 'posts',
+          id: post.id,
+          data,
+          ...as(editor),
+        })
+      );
+      expect(error.message).toBe(PUBLISH_DENIED);
+    }
+    const live = await payload.findByID({
+      collection: 'posts',
+      id: post.id,
+      depth: 0,
+    });
+    expect(live._status).toBe('published');
+    expect(live.subtitle ?? null).toBeNull();
+  });
+
+  it('editors save drafts of their published post; the published version stays', async () => {
+    const post = await createPost('draft-over-pub', editor);
+    const live = await publishAs(admin, post.id);
+    const saved = await payload.update({
+      collection: 'posts',
+      id: post.id,
+      data: { title: `Draft over published ${run}` },
+      draft: true,
+      autosave: true,
+      ...as(editor),
+    });
+    expect(saved).toMatchObject({
+      title: `Draft over published ${run}`,
+      _status: 'draft',
+    });
+    // The public (published) version is unchanged.
+    const visitor = await payload.findByID({
+      collection: 'posts',
+      id: post.id,
+      ...anonymous(),
+    });
+    expect(visitor).toMatchObject({ title: live.title, _status: 'published' });
+    const latest = await payload.findByID({
+      collection: 'posts',
+      id: post.id,
+      draft: true,
+      ...as(editor),
+    });
+    expect(latest.title).toBe(`Draft over published ${run}`);
+  });
+
+  it('editors cannot restore a version onto a published post', async () => {
+    const post = await createPost('restore', editor);
+    await publishAs(admin, post.id);
+    await payload.update({
+      collection: 'posts',
+      id: post.id,
+      data: { subtitle: 'Draft change' },
+      draft: true,
+      ...as(editor),
+    });
+    const { docs: versions } = await payload.findVersions({
+      collection: 'posts',
+      where: { parent: { equals: post.id } },
+      sort: '-updatedAt',
+      depth: 0,
+    });
+    // Restoring (the Local API has no `draft` option, so onto the main document): a draft
+    // version would unpublish the post, a published one would publish its content.
+    for (const status of ['draft', 'published']) {
+      const version = versions.find((v) => v.version._status === status)!;
+      const error = await rejection(
+        payload.restoreVersion({
+          collection: 'posts',
+          id: version.id,
+          ...as(editor),
+        })
+      );
+      expect(error.message).toBe(PUBLISH_DENIED);
+    }
+    const live = await payload.findByID({
+      collection: 'posts',
+      id: post.id,
+      depth: 0,
+    });
+    expect(live).toMatchObject({ _status: 'published' });
+    expect(live.subtitle ?? null).toBeNull();
+
+    // A post that was never published: restoring is just another draft save.
+    const unpublished = await createPost('restore-draft', editor);
+    await payload.update({
+      collection: 'posts',
+      id: unpublished.id,
+      data: { subtitle: 'Second' },
+      draft: true,
+      ...as(editor),
+    });
+    const { docs: drafts } = await payload.findVersions({
+      collection: 'posts',
+      where: { parent: { equals: unpublished.id } },
+      sort: 'updatedAt',
+      depth: 0,
+    });
+    const restored = await payload.restoreVersion({
+      collection: 'posts',
+      id: drafts[0].id,
+      ...as(editor),
+    });
+    expect(restored._status).toBe('draft');
+  });
+
+  /** Payload's admin server function behind Publish → Schedule Publish. */
+  const schedule = async (user: User, id: number) => {
+    const req = await createLocalReq(
+      { user: { ...user, collection: 'users' } as never, context: { ...ctx } },
+      payload
+    );
+    return schedulePublishHandler({
+      type: 'publish',
+      date: new Date(Date.now() + 3_600_000),
+      doc: { relationTo: 'posts', value: id },
+      req,
+    } as never);
+  };
+  const scheduledJobs = async (id: number) =>
+    (
+      await payload.find({
+        collection: 'payload-jobs',
+        where: { taskSlug: { equals: 'schedulePublish' } },
+        pagination: false,
+        depth: 0,
+      })
+    ).docs.filter(
+      (job) =>
+        String((job.input as { doc?: { value?: unknown } })?.doc?.value) ===
+        String(id)
+    );
+
+  it('editors cannot schedule a publish; admins can', async () => {
+    const post = await createPost('schedule', editor);
+    await expect(schedule(editor, post.id)).rejects.toThrow();
+    expect(await scheduledJobs(post.id)).toHaveLength(0);
+
+    const result = await schedule(admin, post.id);
+    expect(result).not.toHaveProperty('error');
+    const docs = await scheduledJobs(post.id);
+    expect(docs).toHaveLength(1);
+    await payload.delete({ collection: 'payload-jobs', id: docs[0].id });
+  });
+
+  it('a publish job queued by an editor (before this rule) fails and publishes nothing', async () => {
+    const post = await createPost('old-job', editor);
+    const job = await payload.jobs.queue({
+      task: 'schedulePublish',
+      input: {
+        type: 'publish',
+        // Payload stores the id as a string (see its schedulePublish task).
+        doc: { relationTo: 'posts', value: String(post.id) as never },
+        user: { relationTo: 'users', value: editor.id },
+      },
+    });
+    await payload.jobs.runByID({ id: job.id });
+    const stored = await payload.findByID({
+      collection: 'posts',
+      id: post.id,
+      depth: 0,
+    });
+    expect(stored._status).toBe('draft');
+    await payload.delete({ collection: 'payload-jobs', id: job.id });
+  });
+
+  it('admins publish, unpublish and edit any post', async () => {
+    const post = await createPost('admin-pub', otherEditor);
+    expect((await publishAs(admin, post.id))._status).toBe('published');
+    const edited = await payload.update({
+      collection: 'posts',
+      id: post.id,
+      data: { subtitle: 'Admin edit' },
+      ...as(admin),
+    });
+    expect(edited).toMatchObject({
+      subtitle: 'Admin edit',
+      _status: 'published',
+    });
+    const unpublished = await payload.update({
+      collection: 'posts',
+      id: post.id,
+      data: { _status: 'draft' },
+      ...as(admin),
+    });
+    expect(unpublished._status).toBe('draft');
+  });
+
+  it('the content import (Local API, no user) still publishes', async () => {
+    const post = await payload.create({
+      collection: 'posts',
+      data: {
+        ...postData(`import-${run}`, author.id),
+        _status: 'published',
+        createdBy: editor.id,
+      },
+      context: { ...ctx, legacyImport: true },
+    });
+    expect(post._status).toBe('published');
+    expect(post.createdBy ?? null).toBeNull();
+  });
+});
+
+describe('ownership: editors edit what they own', () => {
+  let linkedEditor: User;
+  let linkedAuthor: Author;
+
+  beforeAll(async () => {
+    linkedAuthor = await payload.create({
+      collection: 'authors',
+      data: { name: 'Linked Tester', slug: `linked-${run}` },
+      context: ctx,
+    });
+    linkedEditor = (await payload.create({
+      collection: 'users',
+      data: {
+        email: `linked-${run}@xmartlabs.com`,
+        roles: ['editor'],
+        author: linkedAuthor.id,
+        password: `pw-${run}-linked`,
+      },
+      context: ctx,
+    })) as User;
+  });
+
+  it('createdBy comes from the signed-in user, whatever the request says', async () => {
+    const byEditor = await createPost('owner-spoof', editor, {
+      createdBy: otherEditor.id,
+    });
+    expect(idOf(byEditor.createdBy)).toBe(editor.id);
+    const byAdmin = await createPost('owner-spoof-admin', admin, {
+      createdBy: otherEditor.id,
+    });
+    expect(idOf(byAdmin.createdBy)).toBe(admin.id);
+    // Local API without a user (import, scripts): none.
+    const byScript = await createPost('owner-script', null);
+    expect(byScript.createdBy ?? null).toBeNull();
+  });
+
+  it('editors cannot change createdBy; admins can', async () => {
+    const post = await createPost('owner-change', editor);
+    const attempt = await payload.update({
+      collection: 'posts',
+      id: post.id,
+      data: { createdBy: otherEditor.id, subtitle: 'Still mine' },
+      draft: true,
+      ...as(editor),
+    });
+    expect(attempt.subtitle).toBe('Still mine');
+    expect(idOf(attempt.createdBy)).toBe(editor.id);
+
+    // Saved to the main document (the post is still a draft). Ownership is checked on the
+    // latest version, falling back to the main document (Payload), so a change saved only
+    // in a draft version wouldn't take the post away from its previous owner.
+    const reassigned = await payload.update({
+      collection: 'posts',
+      id: post.id,
+      data: { createdBy: otherEditor.id },
+      ...as(admin),
+    });
+    expect(idOf(reassigned.createdBy)).toBe(otherEditor.id);
+    // Now it's the other editor's post.
+    await rejection(
+      payload.update({
+        collection: 'posts',
+        id: post.id,
+        data: { subtitle: 'Mine?' },
+        draft: true,
+        ...as(editor),
+      })
+    );
+    await payload.update({
+      collection: 'posts',
+      id: post.id,
+      data: { subtitle: 'Mine now' },
+      draft: true,
+      ...as(otherEditor),
+    });
+  });
+
+  it('editors cannot update other users’ posts or imported posts', async () => {
+    const others = await createPost('owner-others', otherEditor);
+    for (const id of [others.id, draft.id, published.id]) {
+      await rejection(
+        payload.update({
+          collection: 'posts',
+          id,
+          data: { subtitle: 'Hijacked' },
+          draft: true,
+          ...as(editor),
+        })
+      );
+    }
+    const stored = await payload.findByID({
+      collection: 'posts',
+      id: others.id,
+      draft: true,
+      depth: 0,
+    });
+    expect(stored.subtitle ?? null).toBeNull();
+  });
+
+  it('editors update posts whose author is linked to them', async () => {
+    // e.g. an imported post (no createdBy) by the editor's author.
+    const post = await createPost('owner-linked', null, {}, linkedAuthor.id);
+    const saved = await payload.update({
+      collection: 'posts',
+      id: post.id,
+      data: { subtitle: 'By my author' },
+      draft: true,
+      ...as(linkedEditor),
+    });
+    expect(saved.subtitle).toBe('By my author');
+    // But not the posts of other authors.
+    await rejection(
+      payload.update({
+        collection: 'posts',
+        id: draft.id,
+        data: { subtitle: 'Nope' },
+        draft: true,
+        ...as(linkedEditor),
+      })
+    );
+  });
+
+  it('authors: editors update the ones they created or are linked to', async () => {
+    const own = await payload.create({
+      collection: 'authors',
+      data: {
+        name: 'Own Author',
+        slug: `own-author-${run}`,
+        createdBy: otherEditor.id,
+      },
+      ...as(editor),
+    });
+    expect(idOf(own.createdBy)).toBe(editor.id);
+    const renamed = await payload.update({
+      collection: 'authors',
+      id: own.id,
+      data: { name: 'Own Author (renamed)', createdBy: otherEditor.id },
+      ...as(editor),
+    });
+    expect(renamed.name).toBe('Own Author (renamed)');
+    expect(idOf(renamed.createdBy)).toBe(editor.id);
+
+    // Someone else's (and imported ones): refused.
+    for (const id of [otherAuthor.id, linkedAuthor.id]) {
+      await rejection(
+        payload.update({
+          collection: 'authors',
+          id,
+          data: { name: 'Hijacked' },
+          ...as(editor),
+        })
+      );
+    }
+    // The linked user edits their author.
+    const linked = await payload.update({
+      collection: 'authors',
+      id: linkedAuthor.id,
+      data: { profileUrl: 'https://example.com/linked' },
+      ...as(linkedEditor),
+    });
+    expect(linked.profileUrl).toBe('https://example.com/linked');
+    // Admins edit any author and reassign it.
+    const reassigned = await payload.update({
+      collection: 'authors',
+      id: otherAuthor.id,
+      data: { createdBy: editor.id },
+      ...as(admin),
+    });
+    expect(idOf(reassigned.createdBy)).toBe(editor.id);
+    await payload.update({
+      collection: 'authors',
+      id: otherAuthor.id,
+      data: { name: 'John Tester' },
+      ...as(editor),
+    });
+  });
+
+  it('createdBy is not shown to anonymous visitors', async () => {
+    const post = await createPost('owner-hidden', editor);
+    await publishAs(admin, post.id);
+    const visitor = await payload.findByID({
+      collection: 'posts',
+      id: post.id,
+      ...anonymous(),
+    });
+    expect(visitor).not.toHaveProperty('createdBy');
+  });
+});
+
+describe('media', () => {
+  let png: Buffer;
+  const upload = (
+    user: User,
+    name: string,
+    data: Record<string, unknown> = {}
+  ) =>
+    payload.create({
+      collection: 'media',
+      data: { alt: `Test image ${name}`, ...data },
+      file: { data: png, mimetype: 'image/png', name, size: png.length },
+      ...as(user),
+    });
+
+  beforeAll(async () => {
+    uploadDir = mkdtempSync(path.join(tmpdir(), 'xlblog-int-media-'));
+    payload.collections.media.config.upload.staticDir = uploadDir;
+    png = await sharp({
+      create: { width: 4, height: 4, channels: 3, background: '#336699' },
+    })
+      .png()
+      .toBuffer();
+  });
+
+  it('editors update the files they uploaded, not others’', async () => {
+    const own = await upload(editor, `own-${run}.png`, { createdBy: admin.id });
+    expect(idOf(own.createdBy)).toBe(editor.id);
+    const edited = await payload.update({
+      collection: 'media',
+      id: own.id,
+      data: { alt: 'Edited alt' },
+      ...as(editor),
+    });
+    expect(edited.alt).toBe('Edited alt');
+    await rejection(
+      payload.update({
+        collection: 'media',
+        id: own.id,
+        data: { alt: 'Hijacked' },
+        ...as(otherEditor),
+      })
+    );
+    const byAdmin = await payload.update({
+      collection: 'media',
+      id: own.id,
+      data: { alt: 'Admin alt', createdBy: otherEditor.id },
+      ...as(admin),
+    });
+    expect(byAdmin.alt).toBe('Admin alt');
+    expect(idOf(byAdmin.createdBy)).toBe(otherEditor.id);
+    await expect(
+      payload.delete({ collection: 'media', id: own.id, ...as(editor) })
+    ).rejects.toThrow(/not allowed/i);
+  });
+
+  it('prefix and _objectKey cannot be written through the API, not even by admins', async () => {
+    for (const user of [editor, admin]) {
+      const media = (await upload(user, `dest-${user.id}-${run}.png`, {
+        prefix: 'production',
+        _objectKey: 'stolen',
+      })) as Media & { _objectKey?: string | null };
+      expect(media.prefix).toBe(blobPrefix());
+      expect(media._objectKey ?? null).toBeNull();
+
+      const updated = (await payload.update({
+        collection: 'media',
+        id: media.id,
+        data: { prefix: 'production', _objectKey: 'stolen', alt: 'Moved?' },
+        ...as(user),
+      })) as Media & { _objectKey?: string | null };
+      expect(updated.alt).toBe('Moved?');
+      expect(updated.prefix).toBe(blobPrefix());
+      expect(updated._objectKey ?? null).toBeNull();
+    }
+  });
+
+  it('refuses files over 50 MB', async () => {
+    const error = await rejection(
+      payload.create({
+        collection: 'media',
+        data: { alt: 'Too big' },
+        file: {
+          data: png,
+          mimetype: 'image/png',
+          name: `big-${run}.png`,
+          size: 50 * 1024 * 1024 + 1,
+        },
+        ...as(editor),
+      })
+    );
+    expect(error.status).toBe(413);
+    expect(error.message).toBe(UPLOAD_TOO_LARGE);
+  });
+
+  it('only deletes files stored in this environment’s folder', async () => {
+    // Rows as they are stored (bypassing the API): a production file, and one whose
+    // _objectKey points outside this environment's folder although `prefix` is empty.
+    const row = (data: Record<string, unknown>) =>
+      payload.db.create({
+        collection: 'media',
+        data: {
+          alt: 'Stored row',
+          filename: `row-${Math.random().toString(36).slice(2)}.png`,
+          mimeType: 'image/png',
+          ...data,
+        },
+      });
+    const production = await row({ prefix: 'production' });
+    const sneaky = await row({ prefix: '', _objectKey: '../production' });
+    const sizes = await row({
+      prefix: blobPrefix(),
+      sizes: { card: { filename: 'x-800x450.png' } },
+    });
+    for (const { id } of [production, sneaky]) {
+      const error = await rejection(
+        payload.delete({ collection: 'media', id, ...as(admin) })
+      );
+      expect(error.status).toBe(403);
+    }
+    const own = await row({ prefix: blobPrefix() });
+    await payload.delete({ collection: 'media', id: own.id, ...as(admin) });
+    await payload.delete({ collection: 'media', id: sizes.id, ...as(admin) });
   });
 });

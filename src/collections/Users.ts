@@ -186,7 +186,7 @@ export const Users: CollectionConfig = {
       admin: {
         position: 'sidebar',
         description:
-          'This person’s author profile: new posts they create preselect it. Set by admins.',
+          'This person’s author profile: new posts they create preselect it, and they can edit it and its posts. Set by admins.',
       },
     },
     {
@@ -221,7 +221,7 @@ export const Users: CollectionConfig = {
       admin: {
         position: 'sidebar',
         description:
-          'Editors write, publish and schedule posts. Admins can also manage users and roles, categories, and delete content.',
+          'Editors write posts and save drafts, and edit the posts, authors and media they created (or whose author is linked to them). Admins can edit everything, publish, unpublish and schedule posts, manage users and roles and categories, and delete content.',
       },
     },
   ],

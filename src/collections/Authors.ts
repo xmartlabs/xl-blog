@@ -6,7 +6,8 @@ import {
   revalidateAfterChange,
   revalidateAfterDelete,
 } from '../lib/revalidate';
-import { admins, anyone, authenticated } from '../access';
+import { admins, adminsOrOwner, anyone, authenticated } from '../access';
+import { createdByField, setCreatedBy } from '../lib/created-by';
 
 /**
  * Author pages live at /authors/<authorPathSegment(slug)>/ (kebab case), so two slugs that
@@ -51,16 +52,18 @@ export const Authors: CollectionConfig = {
     defaultColumns: ['name', 'slug', 'profileUrl'],
     listSearchableFields: ['name', 'slug'],
     description:
-      'The people shown as post authors. An author doesn’t need a user account; admins can link one to a user (Users → Author) so new posts preselect it.',
+      'The people shown as post authors. An author doesn’t need a user account; admins can link one to a user (Users → Author) so new posts preselect it and that user can edit it and its posts.',
   },
   defaultSort: 'name',
   access: {
     read: anyone,
     create: authenticated,
-    update: authenticated,
+    // Admins: any author. Editors: authors they created, and the one linked to them.
+    update: adminsOrOwner('id'),
     delete: admins,
   },
   hooks: {
+    beforeChange: [setCreatedBy],
     beforeDelete: [blockDeleteIfUsedByPosts('author', 'author')],
     afterChange: [revalidateAfterChange],
     afterDelete: [revalidateAfterDelete],
@@ -113,6 +116,9 @@ export const Authors: CollectionConfig = {
           'Link on the author name on posts, e.g. a LinkedIn or GitHub profile.',
       },
     },
+    createdByField(
+      'The user who created this author. They can edit it (as can the user linked to it). Set automatically; admins can change it.'
+    ),
     {
       name: 'github',
       type: 'text',

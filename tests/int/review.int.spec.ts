@@ -7,18 +7,21 @@
  * specific caller (`overrideAccess: false` + `user`).
  */
 import path from 'node:path';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 
 import config from '@payload-config';
 import { sql } from '@payloadcms/db-postgres';
 import { SignJWT } from 'jose';
 import { getPayload, type Config, type Endpoint, type Payload } from 'payload';
+import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { googleAuthPlugin } from '@/auth/google';
 import { Users } from '@/collections/Users';
 import { lexicalToHTML } from '@/components/rich-text/to-html';
-import { LISTED } from '@/lib/post-queries';
+import { LISTED, findPostBySlug } from '@/lib/post-queries';
+import { authorImage } from '@/lib/post-utils';
 import { importLegacyContent } from '@/migration/import-content';
 import { normalizeHtml } from '@/migration/normalize-html';
 import type { Author, Category, Post, User } from '@/payload-types';
@@ -337,7 +340,8 @@ describe('raw HTML blocks', () => {
           content: rawHtml('<p>Hi</p><img src=x onerror="alert(1)">') as never,
           _status: 'published',
         },
-        ...as(editor),
+        // Only admins publish (src/lib/publishing.ts).
+        ...as(admin),
       })
       .then(
         () => null,
@@ -374,7 +378,7 @@ describe('raw HTML blocks', () => {
         ) as never,
         _status: 'published',
       },
-      ...as(editor),
+      ...as(admin),
     });
     expect(lexicalToHTML(post.content as never)).toContain(
       'src="https://platform.twitter.com/widgets.js"'
@@ -383,8 +387,15 @@ describe('raw HTML blocks', () => {
 });
 
 describe('slugs and dates of new posts', () => {
+  // Editors save drafts; publishing and unpublishing (`draft: false`) are done by an admin.
   const save = (id: number, data: Record<string, unknown>, draft = true) =>
-    payload.update({ collection: 'posts', id, data, draft, ...as(editor) });
+    payload.update({
+      collection: 'posts',
+      id,
+      data,
+      draft,
+      ...as(draft ? editor : admin),
+    });
 
   it('follows the title until the first publication, no camel-case split', async () => {
     const post = await payload.create({
@@ -561,22 +572,77 @@ describe('internal links', () => {
       },
       context: ctx,
     });
-    // Same query as the post page (getPostBySlug): depth 2, as a visitor.
+    // The post page's query (getPostBySlug), as a visitor.
     const read = async (post: Post) =>
-      (
-        await payload.find({
-          collection: 'posts',
-          where: { slug: { equals: post.slug } },
-          depth: 2,
-          ...as(null),
-        })
-      ).docs[0];
-    expect(lexicalToHTML((await read(linking)).content as never)).toBe(
+      (await findPostBySlug(payload, post.slug))!;
+    const page = await read(linking);
+    expect(lexicalToHTML(page.content as never)).toBe(
       `<p>See <a href="/blog/${target.slug}/">the other post</a></p>`
     );
     expect(lexicalToHTML((await read(toHidden)).content as never)).toBe(
       '<p>See the other post</p>'
     );
+    // The linked post is loaded with its slug only, not its content.
+    const link = (
+      page.content as unknown as {
+        root: { children: { children: { fields?: { doc?: unknown } }[] }[] };
+      }
+    ).root.children[0].children[1].fields?.doc;
+    expect(link).toEqual({
+      relationTo: 'posts',
+      value: { id: target.id, slug: target.slug },
+    });
+  });
+
+  it('the post page gets the author’s uploaded photo (depth 2 for that relation only)', async () => {
+    // Uploads go to a temporary folder, not the project's ./media.
+    const upload = payload.collections.media.config.upload;
+    const staticDir = upload.staticDir;
+    const dir = mkdtempSync(path.join(tmpdir(), 'xlblog-int-photo-'));
+    upload.staticDir = dir;
+    try {
+      const png = await sharp({
+        create: { width: 2, height: 2, channels: 3, background: '#000' },
+      })
+        .png()
+        .toBuffer();
+      const photo = await payload.create({
+        collection: 'media',
+        data: { alt: 'Photo' },
+        file: {
+          data: png,
+          mimetype: 'image/png',
+          name: `photo-${run}.png`,
+          size: png.length,
+        },
+        context: ctx,
+      });
+      const withPhoto = await payload.create({
+        collection: 'authors',
+        data: {
+          name: 'With Photo',
+          slug: `with-photo-${run}`,
+          image: photo.id,
+        },
+        context: ctx,
+      });
+      const post = await payload.create({
+        collection: 'posts',
+        data: {
+          ...postData(`Author photo ${run}`),
+          author: withPhoto.id,
+          _status: 'published',
+        },
+        context: ctx,
+      });
+      const page = (await findPostBySlug(payload, post.slug))!;
+      const author = page.author as Author;
+      expect(author.image).toMatchObject({ id: photo.id, url: photo.url });
+      expect(authorImage(author)).toBe(photo.url);
+    } finally {
+      upload.staticDir = staticDir;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -730,11 +796,12 @@ describe('author slugs (author pages are /authors/<kebab-case slug>/)', () => {
       data: { name: 'Legacy Camel', slug: `legacyCamel${run}` },
       context: { ...ctx, legacyImport: true },
     });
+    // Imported authors have no `createdBy`: admins (or the linked user) edit them.
     const saved = await payload.update({
       collection: 'authors',
       id: legacy.id,
       data: { name: 'Legacy Camel (edited)' },
-      ...as(editor),
+      ...as(admin),
     });
     expect(saved.slug).toBe(`legacyCamel${run}`);
     // The imported mtnBarreto (content import above) saves unchanged as well.
@@ -747,7 +814,7 @@ describe('author slugs (author pages are /authors/<kebab-case slug>/)', () => {
       collection: 'authors',
       id: docs[0].id,
       data: { name: docs[0].name, slug: 'mtnBarreto' },
-      ...as(editor),
+      ...as(admin),
     });
     expect(barreto.slug).toBe('mtnBarreto');
   });

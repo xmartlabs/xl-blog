@@ -13,10 +13,17 @@ import {
   lexicalEditor,
 } from '@payloadcms/richtext-lexical';
 
-import { admins, authenticated, authenticatedOrPublished } from '../access';
+import {
+  admins,
+  adminsOrOwner,
+  authenticated,
+  authenticatedOrPublished,
+} from '../access';
 import { postBlocks } from '../blocks';
 import { LINKABLE_COLLECTIONS } from '../components/rich-text/internal-links';
+import { createdByField, setCreatedBy } from '../lib/created-by';
 import { authorIdOfUser } from '../lib/default-author';
+import { onlyAdminsPublish, publishingForAdminsOnly } from '../lib/publishing';
 import { isValidThumbnailUrl } from '../lib/safe-url';
 import { slugify, toNoonUTC } from '../lib/slug';
 import {
@@ -134,7 +141,7 @@ export const Posts: CollectionConfig = {
     defaultColumns: ['title', '_status', 'publishedDate', 'category', 'author'],
     listSearchableFields: ['title', 'slug', 'tags'],
     description:
-      'Drafts save automatically. Publish makes a post live; Schedule Publish (next to Publish) does it later.',
+      'Drafts save automatically. Admins publish: Publish makes a post live; Schedule Publish (next to Publish) does it later. Editors can edit the posts they created or whose author is linked to them.',
     livePreview: {
       url: ({ data }) => previewPath(data?.slug) ?? '',
     },
@@ -144,12 +151,15 @@ export const Posts: CollectionConfig = {
   access: {
     read: authenticatedOrPublished,
     create: authenticated,
-    update: authenticated,
+    // Admins: any post. Editors: posts they created or whose author is linked to them
+    // (Users → Author), and never to publish (src/lib/publishing.ts).
+    update: publishingForAdminsOnly(adminsOrOwner('author')),
     delete: admins,
     readVersions: authenticated,
   },
   hooks: {
-    beforeChange: [dropStaleReadingTime],
+    beforeOperation: [onlyAdminsPublish],
+    beforeChange: [setCreatedBy, dropStaleReadingTime],
     afterChange: [revalidatePostAfterChange],
     afterDelete: [revalidateAfterDelete],
   },
@@ -197,7 +207,10 @@ export const Posts: CollectionConfig = {
         features: ({ defaultFeatures }) => [
           // Internal links: posts, authors and categories only (rendered as their public
           // URL by the post renderer); never users or media.
-          ...defaultFeatures.filter((feature) => feature.key !== 'link'),
+          // No checklist: the site renders it as a plain list (the checked state is lost).
+          ...defaultFeatures.filter(
+            (feature) => feature.key !== 'link' && feature.key !== 'checklist'
+          ),
           LinkFeature({ enabledCollections: [...LINKABLE_COLLECTIONS] }),
           FixedToolbarFeature(),
           BlocksFeature({ blocks: postBlocks }),
@@ -227,7 +240,7 @@ export const Posts: CollectionConfig = {
         position: 'sidebar',
         date: { pickerAppearance: 'dayOnly', displayFormat: 'MMMM d, yyyy' },
         description:
-          'The date shown on the post; lists are sorted by it. Defaults to today. It doesn’t publish anything: to publish later, use Schedule Publish next to Publish.',
+          'The date shown on the post; lists are sorted by it. Defaults to today. It doesn’t publish anything: to publish later, an admin uses Schedule Publish next to Publish.',
       },
       hooks: { beforeValidate: [dateAtNoonUTC] },
     },
@@ -255,6 +268,9 @@ export const Posts: CollectionConfig = {
           'Preselected with your own author profile when an admin has linked it to your user. Not in the list? Create it under Authors.',
       },
     },
+    createdByField(
+      'The user who created the post. They can edit it (as can the user linked to its author). Set automatically; admins can change it.'
+    ),
     {
       name: 'tags',
       type: 'text',

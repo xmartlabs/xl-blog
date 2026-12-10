@@ -5,8 +5,15 @@ import type {
 } from 'payload';
 import { APIError } from 'payload';
 
-import { admins, anyone, authenticated } from '../access';
-import { blobPrefix } from '../lib/blob-storage';
+import { admins, adminsOrOwner, anyone, authenticated } from '../access';
+import {
+  blobPrefix,
+  blobStoragePaths,
+  isInFolder,
+  type StoredUpload,
+} from '../lib/blob-storage';
+import { createdByField, setCreatedBy } from '../lib/created-by';
+import { refuseLargeUploads } from '../lib/upload-limits';
 import {
   revalidateAfterChange,
   revalidateAfterDelete,
@@ -23,7 +30,8 @@ const revalidateMediaAfterChange: CollectionAfterChangeHook = (args) =>
  * Preview deployments start from a copy of the production database, so they list production's
  * media rows, whose files live under the `production/` prefix of the shared Blob store.
  * Deleting such a row on a preview would delete the production file: only the environment
- * that uploaded a file may delete it.
+ * that uploaded a file may delete it. Checks the object keys the storage plugin deletes
+ * (`blobStoragePaths`: prefix, `_objectKey` and every image size), not just `prefix`.
  */
 const keepOtherEnvironmentsFiles: CollectionBeforeDeleteHook = async ({
   id,
@@ -34,11 +42,14 @@ const keepOtherEnvironmentsFiles: CollectionBeforeDeleteHook = async ({
     id,
     depth: 0,
     req,
-  })) as { prefix?: string | null };
+  })) as StoredUpload & { prefix?: string | null };
   const own = blobPrefix();
-  if (doc.prefix && doc.prefix !== own) {
+  const foreign = blobStoragePaths(doc, own).filter(
+    (key) => !isInFolder(key, own)
+  );
+  if (foreign.length) {
     throw new APIError(
-      `This file belongs to the "${doc.prefix}" environment's storage; delete it there (this is "${own}").`,
+      `This file is stored outside this environment's folder ("${own}/"): ${foreign.join(', ')}. Delete it from the environment that uploaded it${doc.prefix ? ` ("${doc.prefix}")` : ''}.`,
       403,
       undefined,
       true
@@ -53,9 +64,11 @@ export const Media: CollectionConfig = {
     useAsTitle: 'filename',
     defaultColumns: ['filename', 'alt', 'mimeType', 'updatedAt'],
     description:
-      'Images and videos used in posts. Upload images at least 1600 px wide; click the image after uploading to set the focal point (the part that crops keep).',
+      'Images and videos used in posts, up to 50 MB each. Upload images at least 1600 px wide; click the image after uploading to set the focal point (the part that crops keep).',
   },
   hooks: {
+    beforeOperation: [refuseLargeUploads],
+    beforeChange: [setCreatedBy],
     beforeDelete: [keepOtherEnvironmentsFiles],
     afterChange: [revalidateMediaAfterChange],
     afterDelete: [revalidateAfterDelete],
@@ -63,7 +76,8 @@ export const Media: CollectionConfig = {
   access: {
     read: anyone,
     create: authenticated,
-    update: authenticated,
+    // Admins: any file. Editors: the files they uploaded.
+    update: adminsOrOwner(),
     delete: admins,
   },
   fields: [
@@ -71,6 +85,7 @@ export const Media: CollectionConfig = {
       // Storage folder of the file (see src/lib/blob-storage.ts). Declared here so its default
       // is computed per environment at runtime: the storage plugin's own default is a fixed
       // string, which would end up as an environment-specific column default in migrations.
+      // Not writable through the API (field access added in src/lib/blob-storage.ts).
       name: 'prefix',
       type: 'text',
       defaultValue: () => blobPrefix(),
@@ -86,6 +101,9 @@ export const Media: CollectionConfig = {
           'Describe what the image shows, for screen readers and search engines, e.g. “Team at the 2024 offsite”. For videos, a short title.',
       },
     },
+    createdByField(
+      'The user who uploaded the file. They can edit it. Set automatically; admins can change it.'
+    ),
   ],
   upload: {
     // Images, plus MP4/WebM for video blocks (they play in every browser).

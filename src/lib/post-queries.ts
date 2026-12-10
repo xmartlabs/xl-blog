@@ -2,6 +2,8 @@
  * Query constants for the public post lists (no `server-only` import, so integration tests
  * can use them with the Local API).
  */
+import type { Payload } from 'payload';
+
 import type { Post } from '../payload-types';
 
 export const PUBLISHED = { _status: { equals: 'published' } } as const;
@@ -50,3 +52,47 @@ export type ListedPost = Pick<
   | 'legacySourceFile'
   | 'createdAt'
 >;
+
+/**
+ * A post for its page, by slug: published only, unless `draft` (draft mode for a signed-in
+ * user, checked by the caller), then the latest draft. Category, author, thumbnail and the
+ * body's uploads and internal links are populated (depth 1); internally linked posts carry
+ * only their slug (their URL), not their content. The author's photo is the only depth-2
+ * relation the page uses, so it is loaded on its own.
+ */
+export async function findPostBySlug(
+  payload: Payload,
+  slug: string,
+  { draft = false }: { draft?: boolean } = {}
+): Promise<Post | null> {
+  const { docs } = await payload.find({
+    collection: 'posts',
+    where: draft
+      ? { slug: { equals: slug } }
+      : { slug: { equals: slug }, ...PUBLISHED },
+    limit: 1,
+    depth: 1,
+    populate: { posts: { slug: true } },
+    draft,
+    // Draft reads are only requested after checking the signed-in user (see the post page).
+    overrideAccess: draft,
+  });
+  const post = docs[0];
+  if (!post) return null;
+  const author = post.author;
+  if (author && typeof author === 'object') {
+    const image = author.image;
+    if (typeof image === 'number') {
+      const { docs: media } = await payload.find({
+        collection: 'media',
+        where: { id: { equals: image } },
+        limit: 1,
+        depth: 0,
+        pagination: false,
+        overrideAccess: draft,
+      });
+      if (media[0]) author.image = media[0];
+    }
+  }
+  return post;
+}

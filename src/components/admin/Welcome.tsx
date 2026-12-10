@@ -12,11 +12,11 @@ const STEPS: { title: string; text: string }[] = [
   },
   {
     title: 'Publish or schedule',
-    text: 'Publish makes the post live within seconds. To publish later, open the menu next to Publish and choose Schedule Publish.',
+    text: 'Admins publish: Publish makes the post live within seconds; to publish later, open the menu next to Publish and choose Schedule Publish. Editors: when the draft is ready, ask an admin to publish it.',
   },
   {
     title: 'Update',
-    text: 'Edit a published post and click Publish again to update it. Unpublish takes it down.',
+    text: 'Edit a published post: your changes are saved as a draft, and the live post changes when an admin publishes them. Unpublish (admins) takes it down.',
   },
 ];
 

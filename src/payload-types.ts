@@ -132,7 +132,7 @@ export interface UserAuthOperations {
   };
 }
 /**
- * Drafts save automatically. Publish makes a post live; Schedule Publish (next to Publish) does it later.
+ * Drafts save automatically. Admins publish: Publish makes a post live; Schedule Publish (next to Publish) does it later. Editors can edit the posts they created or whose author is linked to them.
  *
  * This interface was referenced by `Config`'s JSON-Schema
  * via the `definition` "posts".
@@ -170,7 +170,7 @@ export interface Post {
    */
   slug: string;
   /**
-   * The date shown on the post; lists are sorted by it. Defaults to today. It doesn’t publish anything: to publish later, use Schedule Publish next to Publish.
+   * The date shown on the post; lists are sorted by it. Defaults to today. It doesn’t publish anything: to publish later, an admin uses Schedule Publish next to Publish.
    */
   publishedDate: string;
   /**
@@ -181,6 +181,10 @@ export interface Post {
    * Preselected with your own author profile when an admin has linked it to your user. Not in the list? Create it under Authors.
    */
   author: number | Author;
+  /**
+   * The user who created the post. They can edit it (as can the user linked to its author). Set automatically; admins can change it.
+   */
+  createdBy?: (number | null) | User;
   /**
    * 1–5 short lowercase topics, e.g. ios, machine-learning. Press Enter after each tag.
    */
@@ -235,7 +239,7 @@ export interface Category {
   createdAt: string;
 }
 /**
- * The people shown as post authors. An author doesn’t need a user account; admins can link one to a user (Users → Author) so new posts preselect it.
+ * The people shown as post authors. An author doesn’t need a user account; admins can link one to a user (Users → Author) so new posts preselect it and that user can edit it and its posts.
  *
  * This interface was referenced by `Config`'s JSON-Schema
  * via the `definition` "authors".
@@ -263,6 +267,10 @@ export interface Author {
    */
   profileUrl?: string | null;
   /**
+   * The user who created this author. They can edit it (as can the user linked to it). Set automatically; admins can change it.
+   */
+  createdBy?: (number | null) | User;
+  /**
    * Kept from the old blog; not shown on the site.
    */
   github?: string | null;
@@ -274,7 +282,7 @@ export interface Author {
   createdAt: string;
 }
 /**
- * Images and videos used in posts. Upload images at least 1600 px wide; click the image after uploading to set the focal point (the part that crops keep).
+ * Images and videos used in posts, up to 50 MB each. Upload images at least 1600 px wide; click the image after uploading to set the focal point (the part that crops keep).
  *
  * This interface was referenced by `Config`'s JSON-Schema
  * via the `definition` "media".
@@ -285,6 +293,10 @@ export interface Media {
    * Describe what the image shows, for screen readers and search engines, e.g. “Team at the 2024 offsite”. For videos, a short title.
    */
   alt: string;
+  /**
+   * The user who uploaded the file. They can edit it. Set automatically; admins can change it.
+   */
+  createdBy?: (number | null) | User;
   prefix?: string | null;
   _objectKey?: string | null;
   updatedAt: string;
@@ -330,7 +342,7 @@ export interface User {
    */
   name?: string | null;
   /**
-   * This person’s author profile: new posts they create preselect it. Set by admins.
+   * This person’s author profile: new posts they create preselect it, and they can edit it and its posts. Set by admins.
    */
   author?: (number | null) | Author;
   /**
@@ -338,7 +350,7 @@ export interface User {
    */
   sub?: string | null;
   /**
-   * Editors write, publish and schedule posts. Admins can also manage users and roles, categories, and delete content.
+   * Editors write posts and save drafts, and edit the posts, authors and media they created (or whose author is linked to them). Admins can edit everything, publish, unpublish and schedule posts, manage users and roles and categories, and delete content.
    */
   roles: ('admin' | 'editor')[];
   updatedAt: string;
@@ -551,6 +563,7 @@ export interface PostsSelect<T extends boolean = true> {
   publishedDate?: T;
   category?: T;
   author?: T;
+  createdBy?: T;
   tags?: T;
   featured?: T;
   thumbnail?: T;
@@ -572,6 +585,7 @@ export interface AuthorsSelect<T extends boolean = true> {
   image?: T;
   imageUrl?: T;
   profileUrl?: T;
+  createdBy?: T;
   github?: T;
   twitter?: T;
   updatedAt?: T;
@@ -595,6 +609,7 @@ export interface CategoriesSelect<T extends boolean = true> {
  */
 export interface MediaSelect<T extends boolean = true> {
   alt?: T;
+  createdBy?: T;
   prefix?: T;
   _objectKey?: T;
   updatedAt?: T;
