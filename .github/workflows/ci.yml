@@ -8,7 +8,8 @@ on:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Runs on the production branch also deploy: let them finish.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/nextjs-payload' }}
 
 jobs:
   checks:
@@ -117,3 +118,55 @@ jobs:
           name: e2e-test-output
           path: tests/e2e/.cache/test-output/
           retention-days: 7
+
+  # The repository isn't connected to Vercel through Git: production deploys go through the
+  # Vercel CLI, only after the checks pass on a push to the production branch. The build runs
+  # on Vercel (`vercel.json`: `npm run ci`, which migrates the production database), with the
+  # project's own environment variables, so no database credentials reach this workflow.
+  deploy:
+    name: Deploy to Vercel (production)
+    needs: checks
+    if: github.event_name == 'push' && github.ref == 'refs/heads/nextjs-payload'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: production
+      url: ${{ steps.deploy.outputs.url }}
+    permissions:
+      contents: read
+    # A newer push must not cancel a deploy (and its migrations) halfway through.
+    concurrency:
+      group: vercel-production
+      cancel-in-progress: false
+    env:
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+      VERCEL_TELEMETRY_DISABLED: '1'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install the Vercel CLI
+        run: npm install --global vercel@69.2.0
+
+      # Without a Git connection Vercel doesn't know which commit a deployment comes from:
+      # the metadata shows it in the dashboard.
+      - name: Deploy
+        id: deploy
+        run: |
+          url=$(vercel deploy --prod --yes --archive=tgz --token="$VERCEL_TOKEN" \
+            --meta githubDeployment=1 \
+            --meta githubCommitRef="$GITHUB_REF_NAME" \
+            --meta githubCommitSha="$GITHUB_SHA" \
+            --meta githubCommitOrg="$GITHUB_REPOSITORY_OWNER" \
+            --meta githubCommitRepo="${GITHUB_REPOSITORY#*/}" \
+            --meta githubCommitAuthorLogin="$GITHUB_ACTOR" \
+            --meta githubOrg="$GITHUB_REPOSITORY_OWNER" \
+            --meta githubRepo="${GITHUB_REPOSITORY#*/}")
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
