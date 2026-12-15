@@ -89,7 +89,8 @@ export default buildConfig({
     // Scheduled publishing (posts: versions.drafts.schedulePublish) queues jobs that
     // /api/payload-jobs/run executes. `autoRun` needs a long-running server, so on Vercel a
     // cron job (vercel.json, once an hour, so Neon can suspend in between) calls that endpoint with
-    // `Authorization: Bearer $CRON_SECRET`, which Vercel adds when CRON_SECRET is set.
+    // `Authorization: Bearer $CRON_SECRET`, which Vercel adds when CRON_SECRET is set. The cron is
+    // disabled while the Vercel team is on Hobby (MIGRATION-TODO.md, "Vercel setup").
     access: { run: canRunJobs },
   },
   // The admin panel and the site use REST and the Local API only. (The `graphql` package stays

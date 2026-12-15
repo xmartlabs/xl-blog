@@ -1,11 +1,5 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "nextjs",
-  "buildCommand": "npm run ci",
-  "crons": [
-    {
-      "path": "/api/payload-jobs/run/",
-      "schedule": "0 * * * *"
-    }
-  ]
+  "buildCommand": "npm run ci"
 }
