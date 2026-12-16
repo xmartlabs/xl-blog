@@ -28,7 +28,7 @@ The Xmartlabs blog (https://blog.xmartlabs.com): a [Next.js 16](https://nextjs.o
 
 ## Local development
 
-Requirements: Node 24.22.3+ (`.nvmrc`), Docker.
+Requirements: Node 24 (24.22.3 or later; `.nvmrc`, `engines` is `^24.22.3`, capped below 25 so Vercel doesn't pick a newer major), Docker.
 
 ```sh
 nvm use                      # Node 24.22.3

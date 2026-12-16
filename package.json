@@ -32,7 +32,7 @@
     "pre-push": ".husky/pre-push"
   },
   "engines": {
-    "node": ">=24.22.3"
+    "node": "^24.22.3"
   },
   "dependencies": {
     "@payloadcms/db-postgres": "3.94.2",
