@@ -132,7 +132,7 @@ export interface UserAuthOperations {
   };
 }
 /**
- * Drafts save automatically. Admins publish: Publish makes a post live; Schedule Publish (next to Publish) does it later. Editors can edit the posts they created or whose author is linked to them.
+ * Drafts save automatically. Admins create posts and choose their author; editors edit the posts whose author is linked to them (Users → Author) and save drafts. Admins publish: Publish makes a post live; Schedule Publish (next to Publish) does it later.
  *
  * This interface was referenced by `Config`'s JSON-Schema
  * via the `definition` "posts".
@@ -178,11 +178,11 @@ export interface Post {
    */
   category: number | Category;
   /**
-   * Preselected with your own author profile when an admin has linked it to your user. Not in the list? Create it under Authors.
+   * Who wrote the post. The user linked to this author (Users → Author) can edit it, so link the blogger’s user first. Only admins change it; new authors are added under Authors.
    */
   author: number | Author;
   /**
-   * The user who created the post. They can edit it (as can the user linked to its author). Set automatically; admins can change it.
+   * The user who created the post. For information only: editors edit the posts whose author is linked to them. Set automatically; admins can change it.
    */
   createdBy?: (number | null) | User;
   /**
@@ -239,7 +239,7 @@ export interface Category {
   createdAt: string;
 }
 /**
- * The people shown as post authors. An author doesn’t need a user account; admins can link one to a user (Users → Author) so new posts preselect it and that user can edit it and its posts.
+ * The people shown as post authors. Only admins add and edit them. An author doesn’t need a user account; to let a blogger edit their posts, link their user to their author (Users → Author).
  *
  * This interface was referenced by `Config`'s JSON-Schema
  * via the `definition` "authors".
@@ -267,7 +267,7 @@ export interface Author {
    */
   profileUrl?: string | null;
   /**
-   * The user who created this author. They can edit it (as can the user linked to it). Set automatically; admins can change it.
+   * The user who created this author. For information only (only admins edit authors). Set automatically; admins can change it.
    */
   createdBy?: (number | null) | User;
   /**
@@ -342,7 +342,7 @@ export interface User {
    */
   name?: string | null;
   /**
-   * This person’s author profile: new posts they create preselect it, and they can edit it and its posts. Set by admins.
+   * This person’s author profile. Editors can edit the posts with this author, so set it before assigning them posts. Set by admins.
    */
   author?: (number | null) | Author;
   /**
@@ -350,7 +350,7 @@ export interface User {
    */
   sub?: string | null;
   /**
-   * Editors write posts and save drafts, and edit the posts, authors and media they created (or whose author is linked to them). Admins can edit everything, publish, unpublish and schedule posts, manage users and roles and categories, and delete content.
+   * Editors edit the posts whose author is linked to them (the Author field) and save drafts, upload media and edit the files they uploaded, and change their own name. Admins create posts and authors, edit everything, publish, unpublish and schedule posts, manage users, roles and categories, and delete content.
    */
   roles: ('admin' | 'editor')[];
   updatedAt: string;

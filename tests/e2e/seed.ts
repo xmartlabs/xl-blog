@@ -1,7 +1,7 @@
 /**
  * Seeds the e2e database (run by prepare.ts with `payload run`, DATABASE_URL = the e2e
- * database): one author, two categories, three published posts plus two imported legacy
- * posts (embeds, code, images), a test editor and admin.
+ * database): two authors, two categories, three published posts plus two imported legacy
+ * posts (embeds, code, images), a test editor (linked to the second author) and admin.
  */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -55,6 +55,12 @@ const paragraph = (text: string) => ({
 const author = await payload.create({
   collection: 'authors',
   data: { ...SEED.author },
+  context,
+});
+
+const editorAuthor = await payload.create({
+  collection: 'authors',
+  data: { ...SEED.editorAuthor },
   context,
 });
 
@@ -127,10 +133,12 @@ for (const role of ['editor', 'admin'] as const) {
       password: credentials[role].password,
       name: `E2E ${role}`,
       roles: [role],
+      // Editors edit the posts of their linked author (an admin creates and assigns them).
+      ...(role === 'editor' ? { author: editorAuthor.id } : {}),
     },
     context,
   });
 }
 
-payload.logger.info('[e2e] Seeded 1 author, 2 categories, 5 posts, 2 users.');
+payload.logger.info('[e2e] Seeded 2 authors, 2 categories, 5 posts, 2 users.');
 process.exit(0);

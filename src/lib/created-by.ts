@@ -4,12 +4,13 @@ import { adminsField, authenticatedField } from '../access';
 
 /**
  * `createdBy`: the user who created the document (posts, authors, media). Editors can update
- * the documents they created (`adminsOrOwner` in src/access).
+ * the media they uploaded (`adminsOrCreator` in src/access); on posts and authors (created by
+ * admins only) it is for information and grants nothing.
  *
  * - Set by the server on create (`setCreatedBy`), from the signed-in user; whatever the
  *   request sends is ignored. Null for the Local API without a user (the content import,
- *   scripts), so imported content is editable by admins only until an admin assigns it.
- * - Only admins can change it (e.g. to hand a legacy post to its author); editors see it
+ *   scripts).
+ * - Only admins can change it (e.g. to hand a media file to another editor); editors see it
  *   read-only.
  * - Not readable by anonymous visitors, and never populated (`maxDepth: 0`): pages and API
  *   responses carry the user id at most, never the user.

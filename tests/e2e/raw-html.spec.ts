@@ -42,7 +42,7 @@ const rawHtml = (html: string) => ({
 
 test.beforeAll(async () => {
   editor = await apiAs('editor');
-  id = (await createDraft(editor, post)).id;
+  id = (await createDraft(post)).id;
   // Saved as a draft (autosave doesn't validate), like an editor typing it in the admin.
   await json(
     await editor.patch(`/api/posts/${id}/?draft=true`, {

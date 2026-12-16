@@ -76,6 +76,8 @@ export type Credentials = {
 /** Seeded content (tests/e2e/seed.ts). Post slugs without digits (they're kebab-cased). */
 export const SEED = {
   author: { slug: 'e2e-author', name: 'E2E Author' },
+  /** Linked to the test editor (Users → Author): the posts it can edit. No seeded posts. */
+  editorAuthor: { slug: 'e2e-editor-author', name: 'E2E Editor Author' },
   categories: [
     { slug: 'e2e-development', name: 'E2E Development', order: 1 },
     { slug: 'e2e-design', name: 'E2E Design', order: 2 },

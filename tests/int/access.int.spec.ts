@@ -27,6 +27,8 @@ let payload: Payload;
 let category: Category;
 let author: Author;
 let otherAuthor: Author;
+/** The author linked to `editor` (Users → Author): the posts an editor can edit. */
+let editorAuthor: Author;
 let admin: User;
 let editor: User;
 let otherEditor: User;
@@ -85,10 +87,19 @@ const postData = (slug: string, author: number) => ({
   content: lexical('Hello'),
 });
 
-const createUser = async (email: string, roles: User['roles']) =>
+const createUser = async (
+  email: string,
+  roles: User['roles'],
+  linkedAuthor?: number
+) =>
   (await payload.create({
     collection: 'users',
-    data: { email, roles, password: `pw-${run}-${email}` },
+    data: {
+      email,
+      roles,
+      password: `pw-${run}-${email}`,
+      ...(linkedAuthor ? { author: linkedAuthor } : {}),
+    },
     context: ctx,
   })) as User;
 
@@ -109,8 +120,17 @@ beforeAll(async () => {
     data: { name: 'John Tester', slug: `john-${run}` },
     context: ctx,
   });
+  editorAuthor = await payload.create({
+    collection: 'authors',
+    data: { name: 'Ed Author', slug: `ed-${run}` },
+    context: ctx,
+  });
   admin = await createUser(`admin-${run}@xmartlabs.com`, ['admin']);
-  editor = await createUser(`editor-${run}@xmartlabs.com`, ['editor']);
+  editor = await createUser(
+    `editor-${run}@xmartlabs.com`,
+    ['editor'],
+    editorAuthor.id
+  );
   otherEditor = await createUser(`other-${run}@xmartlabs.com`, ['editor']);
   published = await payload.create({
     collection: 'posts',
@@ -193,12 +213,46 @@ describe('anonymous visitors', () => {
 });
 
 describe('editors', () => {
-  it('can create and autosave draft posts, and see drafts', async () => {
+  it('cannot create posts or authors, or duplicate posts', async () => {
+    await expect(
+      payload.create({
+        collection: 'posts',
+        data: postData(`editor-create-${run}`, editorAuthor.id),
+        draft: true,
+        ...as(editor),
+      })
+    ).rejects.toThrow(/not allowed/i);
+    await expect(
+      payload.duplicate({
+        collection: 'posts',
+        id: draft.id,
+        data: { slug: `editor-dup-${run}` },
+        ...as(editor),
+      })
+    ).rejects.toThrow(/not allowed/i);
+    await expect(
+      payload.create({
+        collection: 'authors',
+        data: { name: 'Editor Author', slug: `editor-author-${run}` },
+        ...as(editor),
+      })
+    ).rejects.toThrow(/not allowed/i);
+    const { totalDocs } = await payload.count({
+      collection: 'posts',
+      where: {
+        slug: { in: [`editor-create-${run}`, `editor-dup-${run}`] },
+      },
+    });
+    expect(totalDocs).toBe(0);
+  });
+
+  it('autosave and save drafts of a post assigned to them, and see drafts', async () => {
+    // An admin creates the post with the author linked to the editor.
     const created = await payload.create({
       collection: 'posts',
-      data: postData(`editor-${run}`, author.id),
+      data: postData(`editor-${run}`, editorAuthor.id),
       draft: true,
-      ...as(editor),
+      ...as(admin),
     });
     expect(created._status).toBe('draft');
     const autosaved = await payload.update({
@@ -280,7 +334,7 @@ describe('editors', () => {
     expect(stored.roles).toEqual(['editor']);
   });
 
-  it('cannot link themselves to an author (the link is ignored)', async () => {
+  it('cannot change their author link (the link is ignored)', async () => {
     await payload.update({
       collection: 'users',
       id: editor.id,
@@ -292,7 +346,7 @@ describe('editors', () => {
       id: editor.id,
       depth: 0,
     });
-    expect(stored.author ?? null).toBeNull();
+    expect(stored.author).toBe(editorAuthor.id);
   });
 
   it('cannot change their email or set a password', async () => {
@@ -505,11 +559,15 @@ const rejection = async (operation: Promise<unknown>) => {
   return error!;
 };
 
+/**
+ * A draft post created by an admin (only admins create posts), by default assigned to the
+ * editor's linked author; `null` creates it like the import (Local API, no user).
+ */
 const createPost = (
   label: string,
-  user: User | null,
   extra: Record<string, unknown> = {},
-  authorId = author.id
+  authorId = editorAuthor.id,
+  user: User | null = admin
 ) =>
   payload.create({
     collection: 'posts',
@@ -527,48 +585,39 @@ const publishAs = (user: User, id: number) =>
   });
 
 describe('publishing: only admins', () => {
-  it('editors cannot create a published post', async () => {
+  it('editors cannot create a post, published or not', async () => {
     const error = await rejection(
       payload.create({
         collection: 'posts',
         data: {
-          ...postData(`pub-create-${run}`, author.id),
+          ...postData(`pub-create-${run}`, editorAuthor.id),
           _status: 'published',
         },
         ...as(editor),
       })
     );
     expect(error.status).toBe(403);
+    // `onlyAdminsPublish` (beforeOperation) answers before the create access does.
     expect(error.message).toBe(PUBLISH_DENIED);
+    const plain = await rejection(
+      payload.create({
+        collection: 'posts',
+        data: postData(`plain-create-${run}`, editorAuthor.id),
+        ...as(editor),
+      })
+    );
+    expect(plain.status).toBe(403);
     const { totalDocs } = await payload.count({
       collection: 'posts',
-      where: { slug: { equals: `pub-create-${run}` } },
+      where: {
+        slug: { in: [`pub-create-${run}`, `plain-create-${run}`] },
+      },
     });
     expect(totalDocs).toBe(0);
   });
 
-  it('a non-draft create by an editor is stored as a draft', async () => {
-    const post = await payload.create({
-      collection: 'posts',
-      data: postData(`plain-create-${run}`, author.id),
-      ...as(editor),
-    });
-    expect(post._status).toBe('draft');
-  });
-
-  it('a duplicate of a published post made by an editor is a draft', async () => {
-    const copy = await payload.duplicate({
-      collection: 'posts',
-      id: published.id,
-      data: { slug: `dup-${run}` },
-      ...as(editor),
-    });
-    expect(copy._status).toBe('draft');
-    expect(idOf(copy.createdBy)).toBe(editor.id);
-  });
-
-  it('editors cannot publish their own draft (with or without `draft`)', async () => {
-    const post = await createPost('pub-own', editor);
+  it('editors cannot publish a draft assigned to them (with or without `draft`)', async () => {
+    const post = await createPost('pub-own');
     for (const draftArg of [false, true]) {
       const error = await rejection(
         payload.update({
@@ -591,7 +640,7 @@ describe('publishing: only admins', () => {
   });
 
   it('editors cannot publish in bulk', async () => {
-    const post = await createPost('pub-bulk', editor);
+    const post = await createPost('pub-bulk');
     await rejection(
       payload.update({
         collection: 'posts',
@@ -622,7 +671,7 @@ describe('publishing: only admins', () => {
   });
 
   it('editors cannot unpublish or change the live version directly', async () => {
-    const post = await createPost('unpub', editor);
+    const post = await createPost('unpub');
     await publishAs(admin, post.id);
     for (const data of [
       { _status: 'draft' as const },
@@ -647,8 +696,8 @@ describe('publishing: only admins', () => {
     expect(live.subtitle ?? null).toBeNull();
   });
 
-  it('editors save drafts of their published post; the published version stays', async () => {
-    const post = await createPost('draft-over-pub', editor);
+  it('editors save drafts of a published post assigned to them; the published version stays', async () => {
+    const post = await createPost('draft-over-pub');
     const live = await publishAs(admin, post.id);
     const saved = await payload.update({
       collection: 'posts',
@@ -679,7 +728,7 @@ describe('publishing: only admins', () => {
   });
 
   it('editors cannot restore a version onto a published post', async () => {
-    const post = await createPost('restore', editor);
+    const post = await createPost('restore');
     await publishAs(admin, post.id);
     await payload.update({
       collection: 'posts',
@@ -716,7 +765,7 @@ describe('publishing: only admins', () => {
     expect(live.subtitle ?? null).toBeNull();
 
     // A post that was never published: restoring is just another draft save.
-    const unpublished = await createPost('restore-draft', editor);
+    const unpublished = await createPost('restore-draft');
     await payload.update({
       collection: 'posts',
       id: unpublished.id,
@@ -733,9 +782,13 @@ describe('publishing: only admins', () => {
     const restored = await payload.restoreVersion({
       collection: 'posts',
       id: drafts[0].id,
+      depth: 0,
       ...as(editor),
     });
     expect(restored._status).toBe('draft');
+    // The fields only admins write are kept, not dropped.
+    expect(restored.author).toBe(editorAuthor.id);
+    expect(restored.createdBy).toBe(admin.id);
   });
 
   /** Payload's admin server function behind Publish → Schedule Publish. */
@@ -766,7 +819,7 @@ describe('publishing: only admins', () => {
     );
 
   it('editors cannot schedule a publish; admins can', async () => {
-    const post = await createPost('schedule', editor);
+    const post = await createPost('schedule');
     await expect(schedule(editor, post.id)).rejects.toThrow();
     expect(await scheduledJobs(post.id)).toHaveLength(0);
 
@@ -778,7 +831,7 @@ describe('publishing: only admins', () => {
   });
 
   it('a publish job queued by an editor (before this rule) fails and publishes nothing', async () => {
-    const post = await createPost('old-job', editor);
+    const post = await createPost('old-job');
     const job = await payload.jobs.queue({
       task: 'schedulePublish',
       input: {
@@ -799,7 +852,7 @@ describe('publishing: only admins', () => {
   });
 
   it('admins publish, unpublish and edit any post', async () => {
-    const post = await createPost('admin-pub', otherEditor);
+    const post = await createPost('admin-pub', {}, otherAuthor.id);
     expect((await publishAs(admin, post.id))._status).toBe('published');
     const edited = await payload.update({
       collection: 'posts',
@@ -835,65 +888,72 @@ describe('publishing: only admins', () => {
   });
 });
 
-describe('ownership: editors edit what they own', () => {
-  let linkedEditor: User;
-  let linkedAuthor: Author;
+describe('assignment: editors edit the posts of their linked author', () => {
+  let unlinkedEditor: User;
 
   beforeAll(async () => {
-    linkedAuthor = await payload.create({
-      collection: 'authors',
-      data: { name: 'Linked Tester', slug: `linked-${run}` },
-      context: ctx,
-    });
-    linkedEditor = (await payload.create({
-      collection: 'users',
-      data: {
-        email: `linked-${run}@xmartlabs.com`,
-        roles: ['editor'],
-        author: linkedAuthor.id,
-        password: `pw-${run}-linked`,
-      },
-      context: ctx,
-    })) as User;
+    unlinkedEditor = await createUser(`unlinked-${run}@xmartlabs.com`, [
+      'editor',
+    ]);
   });
 
   it('createdBy comes from the signed-in user, whatever the request says', async () => {
-    const byEditor = await createPost('owner-spoof', editor, {
-      createdBy: otherEditor.id,
-    });
-    expect(idOf(byEditor.createdBy)).toBe(editor.id);
-    const byAdmin = await createPost('owner-spoof-admin', admin, {
+    const byAdmin = await createPost('owner-spoof-admin', {
       createdBy: otherEditor.id,
     });
     expect(idOf(byAdmin.createdBy)).toBe(admin.id);
     // Local API without a user (import, scripts): none.
-    const byScript = await createPost('owner-script', null);
+    const byScript = await createPost('owner-script', {}, author.id, null);
     expect(byScript.createdBy ?? null).toBeNull();
   });
 
-  it('editors cannot change createdBy; admins can', async () => {
-    const post = await createPost('owner-change', editor);
-    const attempt = await payload.update({
+  it('editors update the posts whose author is linked to them', async () => {
+    // e.g. an imported post (no createdBy) by the editor's author.
+    const imported = await createPost(
+      'linked-import',
+      {},
+      editorAuthor.id,
+      null
+    );
+    const saved = await payload.update({
       collection: 'posts',
-      id: post.id,
-      data: { createdBy: otherEditor.id, subtitle: 'Still mine' },
+      id: imported.id,
+      data: { subtitle: 'By my author' },
       draft: true,
       ...as(editor),
     });
-    expect(attempt.subtitle).toBe('Still mine');
-    expect(idOf(attempt.createdBy)).toBe(editor.id);
+    expect(saved.subtitle).toBe('By my author');
+  });
 
-    // Saved to the main document (the post is still a draft). Ownership is checked on the
-    // latest version, falling back to the main document (Payload), so a change saved only
-    // in a draft version wouldn't take the post away from its previous owner.
+  it('editors cannot change a post’s author or createdBy; admins can', async () => {
+    const post = await createPost('assign-change');
+    const attempt = await payload.update({
+      collection: 'posts',
+      id: post.id,
+      data: {
+        author: otherAuthor.id,
+        createdBy: editor.id,
+        subtitle: 'Still assigned',
+      },
+      draft: true,
+      depth: 0,
+      ...as(editor),
+    });
+    expect(attempt.subtitle).toBe('Still assigned');
+    expect(attempt.author).toBe(editorAuthor.id);
+    expect(idOf(attempt.createdBy)).toBe(admin.id);
+
+    // Saved to the main document (the post is still a draft). Access is checked on the
+    // latest version, falling back to the main document (Payload).
     const reassigned = await payload.update({
       collection: 'posts',
       id: post.id,
-      data: { createdBy: otherEditor.id },
+      data: { author: otherAuthor.id },
+      depth: 0,
       ...as(admin),
     });
-    expect(idOf(reassigned.createdBy)).toBe(otherEditor.id);
-    // Now it's the other editor's post.
+    expect(reassigned.author).toBe(otherAuthor.id);
+    // No longer the editor's post.
     await rejection(
       payload.update({
         collection: 'posts',
@@ -903,17 +963,31 @@ describe('ownership: editors edit what they own', () => {
         ...as(editor),
       })
     );
-    await payload.update({
-      collection: 'posts',
-      id: post.id,
-      data: { subtitle: 'Mine now' },
-      draft: true,
-      ...as(otherEditor),
-    });
   });
 
-  it('editors cannot update other users’ posts or imported posts', async () => {
-    const others = await createPost('owner-others', otherEditor);
+  it('createdBy gives editors no access to a post', async () => {
+    // Created by an admin for someone else's author, then handed to the editor as createdBy.
+    const post = await createPost('created-by-only', {}, otherAuthor.id);
+    const handed = await payload.update({
+      collection: 'posts',
+      id: post.id,
+      data: { createdBy: editor.id },
+      ...as(admin),
+    });
+    expect(idOf(handed.createdBy)).toBe(editor.id);
+    await rejection(
+      payload.update({
+        collection: 'posts',
+        id: post.id,
+        data: { subtitle: 'Mine?' },
+        draft: true,
+        ...as(editor),
+      })
+    );
+  });
+
+  it('editors cannot update other authors’ posts or imported posts', async () => {
+    const others = await createPost('owner-others', {}, otherAuthor.id);
     for (const id of [others.id, draft.id, published.id]) {
       await rejection(
         payload.update({
@@ -934,51 +1008,41 @@ describe('ownership: editors edit what they own', () => {
     expect(stored.subtitle ?? null).toBeNull();
   });
 
-  it('editors update posts whose author is linked to them', async () => {
-    // e.g. an imported post (no createdBy) by the editor's author.
-    const post = await createPost('owner-linked', null, {}, linkedAuthor.id);
-    const saved = await payload.update({
-      collection: 'posts',
-      id: post.id,
-      data: { subtitle: 'By my author' },
-      draft: true,
-      ...as(linkedEditor),
+  it('editors without a linked author can update no post', async () => {
+    const createdFor = await createPost('unlinked', {
+      createdBy: unlinkedEditor.id,
     });
-    expect(saved.subtitle).toBe('By my author');
-    // But not the posts of other authors.
+    await payload.update({
+      collection: 'posts',
+      id: createdFor.id,
+      data: { createdBy: unlinkedEditor.id },
+      ...as(admin),
+    });
+    for (const id of [createdFor.id, draft.id]) {
+      await rejection(
+        payload.update({
+          collection: 'posts',
+          id,
+          data: { subtitle: 'Nope' },
+          draft: true,
+          ...as(unlinkedEditor),
+        })
+      );
+    }
+    // Not in bulk either.
     await rejection(
       payload.update({
         collection: 'posts',
-        id: draft.id,
-        data: { subtitle: 'Nope' },
+        where: { id: { equals: createdFor.id } },
+        data: { subtitle: 'Bulk nope' },
         draft: true,
-        ...as(linkedEditor),
+        ...as(unlinkedEditor),
       })
     );
   });
 
-  it('authors: editors update the ones they created or are linked to', async () => {
-    const own = await payload.create({
-      collection: 'authors',
-      data: {
-        name: 'Own Author',
-        slug: `own-author-${run}`,
-        createdBy: otherEditor.id,
-      },
-      ...as(editor),
-    });
-    expect(idOf(own.createdBy)).toBe(editor.id);
-    const renamed = await payload.update({
-      collection: 'authors',
-      id: own.id,
-      data: { name: 'Own Author (renamed)', createdBy: otherEditor.id },
-      ...as(editor),
-    });
-    expect(renamed.name).toBe('Own Author (renamed)');
-    expect(idOf(renamed.createdBy)).toBe(editor.id);
-
-    // Someone else's (and imported ones): refused.
-    for (const id of [otherAuthor.id, linkedAuthor.id]) {
+  it('authors: only admins create and update them; editors not even their own', async () => {
+    for (const id of [editorAuthor.id, otherAuthor.id, author.id]) {
       await rejection(
         payload.update({
           collection: 'authors',
@@ -988,32 +1052,44 @@ describe('ownership: editors edit what they own', () => {
         })
       );
     }
-    // The linked user edits their author.
-    const linked = await payload.update({
+    const own = await payload.findByID({
       collection: 'authors',
-      id: linkedAuthor.id,
-      data: { profileUrl: 'https://example.com/linked' },
-      ...as(linkedEditor),
-    });
-    expect(linked.profileUrl).toBe('https://example.com/linked');
-    // Admins edit any author and reassign it.
-    const reassigned = await payload.update({
-      collection: 'authors',
-      id: otherAuthor.id,
-      data: { createdBy: editor.id },
-      ...as(admin),
-    });
-    expect(idOf(reassigned.createdBy)).toBe(editor.id);
-    await payload.update({
-      collection: 'authors',
-      id: otherAuthor.id,
-      data: { name: 'John Tester' },
+      id: editorAuthor.id,
       ...as(editor),
     });
+    expect(own.name).toBe('Ed Author');
+
+    const created = await payload.create({
+      collection: 'authors',
+      data: {
+        name: 'Admin Author',
+        slug: `admin-author-${run}`,
+        createdBy: otherEditor.id,
+      },
+      ...as(admin),
+    });
+    expect(idOf(created.createdBy)).toBe(admin.id);
+    const renamed = await payload.update({
+      collection: 'authors',
+      id: created.id,
+      data: { name: 'Admin Author (renamed)', createdBy: editor.id },
+      ...as(admin),
+    });
+    expect(renamed.name).toBe('Admin Author (renamed)');
+    expect(idOf(renamed.createdBy)).toBe(editor.id);
+    // createdBy grants editors nothing on authors.
+    await rejection(
+      payload.update({
+        collection: 'authors',
+        id: created.id,
+        data: { name: 'Mine?' },
+        ...as(editor),
+      })
+    );
   });
 
   it('createdBy is not shown to anonymous visitors', async () => {
-    const post = await createPost('owner-hidden', editor);
+    const post = await createPost('owner-hidden');
     await publishAs(admin, post.id);
     const visitor = await payload.findByID({
       collection: 'posts',

@@ -1,7 +1,7 @@
 /**
  * Id of the author linked to a user (`users.author`), or undefined. The user may come with
  * the relation as an id or populated (`req.user` is read with the auth depth).
- * Posts use it to preselect the author of a new post.
+ * Editors can edit the posts with that author (`adminsOrLinkedAuthor` in src/access).
  */
 export const authorIdOfUser = (user: unknown): number | string | undefined => {
   if (!user || typeof user !== 'object' || !('author' in user))

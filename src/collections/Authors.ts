@@ -6,7 +6,7 @@ import {
   revalidateAfterChange,
   revalidateAfterDelete,
 } from '../lib/revalidate';
-import { admins, adminsOrOwner, anyone, authenticated } from '../access';
+import { admins, anyone } from '../access';
 import { createdByField, setCreatedBy } from '../lib/created-by';
 
 /**
@@ -52,14 +52,14 @@ export const Authors: CollectionConfig = {
     defaultColumns: ['name', 'slug', 'profileUrl'],
     listSearchableFields: ['name', 'slug'],
     description:
-      'The people shown as post authors. An author doesn’t need a user account; admins can link one to a user (Users → Author) so new posts preselect it and that user can edit it and its posts.',
+      'The people shown as post authors. Only admins add and edit them. An author doesn’t need a user account; to let a blogger edit their posts, link their user to their author (Users → Author).',
   },
   defaultSort: 'name',
   access: {
     read: anyone,
-    create: authenticated,
-    // Admins: any author. Editors: authors they created, and the one linked to them.
-    update: adminsOrOwner('id'),
+    // Admins only: editors read authors (their own included) but don't change them.
+    create: admins,
+    update: admins,
     delete: admins,
   },
   hooks: {
@@ -117,7 +117,7 @@ export const Authors: CollectionConfig = {
       },
     },
     createdByField(
-      'The user who created this author. They can edit it (as can the user linked to it). Set automatically; admins can change it.'
+      'The user who created this author. For information only (only admins edit authors). Set automatically; admins can change it.'
     ),
     {
       name: 'github',

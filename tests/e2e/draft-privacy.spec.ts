@@ -35,9 +35,9 @@ test.beforeAll(async () => {
   admin = await apiAs('admin');
   anonymous = await apiAs('anonymous');
 
-  created.push((await createDraft(editor, draftOnly)).id);
+  created.push((await createDraft(draftOnly)).id);
 
-  const doc = await createDraft(editor, edited);
+  const doc = await createDraft(edited);
   created.push(doc.id);
   // Only admins publish; the editor then saves a draft over the published post.
   await setStatus(admin, doc.id, 'published');

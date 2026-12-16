@@ -5,7 +5,7 @@ import type {
 } from 'payload';
 import { APIError } from 'payload';
 
-import { admins, adminsOrOwner, anyone, authenticated } from '../access';
+import { admins, adminsOrCreator, anyone, authenticated } from '../access';
 import {
   blobPrefix,
   blobStoragePaths,
@@ -77,7 +77,7 @@ export const Media: CollectionConfig = {
     read: anyone,
     create: authenticated,
     // Admins: any file. Editors: the files they uploaded.
-    update: adminsOrOwner(),
+    update: adminsOrCreator,
     delete: admins,
   },
   fields: [

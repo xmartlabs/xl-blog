@@ -141,6 +141,14 @@ $xl-pink-dark: #c8104f;
     color: var(--theme-elevation-600);
   }
 
+  &__notice {
+    margin: calc(var(--base) * 0.5) 0 0;
+    padding: calc(var(--base) * 0.4) calc(var(--base) * 0.6);
+    border-left: 3px solid var(--theme-warning-500);
+    background: var(--theme-warning-50);
+    color: var(--theme-elevation-800);
+  }
+
   &__actions {
     display: flex;
     flex-wrap: wrap;

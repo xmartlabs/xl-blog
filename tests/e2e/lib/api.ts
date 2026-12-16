@@ -102,28 +102,35 @@ export const uniquePost = (label: string) => {
   };
 };
 
-/** Creates a draft post as `api`'s user (REST, like the admin panel's autosave). */
+/**
+ * Creates a draft post as the admin (only admins create posts; REST, like the admin panel),
+ * assigned to the test editor's linked author, so the editor can edit it.
+ */
 export async function createDraft(
-  api: APIRequestContext,
   post: { slug: string; title: string },
   categorySlug: string = SEED.categories[1].slug
 ): Promise<Doc> {
-  const category = await findBySlug(api, 'categories', categorySlug);
-  const author = await findBySlug(api, 'authors', SEED.author.slug);
-  const { doc } = await json<{ doc: Doc & { slug: string } }>(
-    await api.post('/api/posts/?draft=true', {
-      data: {
-        ...post,
-        category: category.id,
-        author: author.id,
-        tags: ['e2e'],
-        content: paragraph(`Body of ${post.title}.`),
-        _status: 'draft',
-      },
-    })
-  );
-  expect(doc.slug).toBe(post.slug);
-  return doc;
+  const admin = await apiAs('admin');
+  try {
+    const category = await findBySlug(admin, 'categories', categorySlug);
+    const author = await findBySlug(admin, 'authors', SEED.editorAuthor.slug);
+    const { doc } = await json<{ doc: Doc & { slug: string } }>(
+      await admin.post('/api/posts/?draft=true', {
+        data: {
+          ...post,
+          category: category.id,
+          author: author.id,
+          tags: ['e2e'],
+          content: paragraph(`Body of ${post.title}.`),
+          _status: 'draft',
+        },
+      })
+    );
+    expect(doc.slug).toBe(post.slug);
+    return doc;
+  } finally {
+    await admin.dispose();
+  }
 }
 
 export async function setStatus(

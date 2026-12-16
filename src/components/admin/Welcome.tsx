@@ -1,11 +1,24 @@
 import type { Payload, PayloadRequest } from 'payload';
 import React from 'react';
 
-const STEPS: { title: string; text: string }[] = [
-  {
-    title: 'Write',
-    text: 'Posts → New post. Add a title, category, author, 1–5 tags and a 16:9 thumbnail. In the body, type “/” or click “+” to add images, videos, code or tables.',
+import { isAdminUser } from '../../access';
+import { authorIdOfUser } from '../../lib/linked-author';
+
+type Step = { title: string; text: string };
+
+/** Step 1 depends on the role: only admins create posts. */
+const WRITE: Record<'admin' | 'editor', Step> = {
+  admin: {
+    title: 'Create and assign',
+    text: 'Posts → New post. Add a title and choose the blogger’s author: the user linked to that author (Users → Author) can then edit the post. Link the blogger’s user first. Only admins create posts and change their author.',
   },
+  editor: {
+    title: 'Write',
+    text: 'An admin links your user to your author profile, then creates your post with that author. Open it from Your posts and add a title, category, 1–5 tags, a 16:9 thumbnail and the body. In the body, type “/” or click “+” to add images, videos, code or tables.',
+  },
+};
+
+const STEPS: Step[] = [
   {
     title: 'Preview',
     text: 'Drafts save automatically. Open the Live Preview tab to see the post next to the editor as you type. Only signed-in users can see drafts.',
@@ -22,7 +35,8 @@ const STEPS: { title: string; text: string }[] = [
 
 /**
  * Welcome panel above the admin dashboard (admin.components.beforeDashboard): how a post goes
- * from draft to live, a "New post" button and a link to the blog.
+ * from draft to live, a "New post" button (admins only: editors can't create posts) and a link
+ * to the blog.
  */
 export const Welcome = ({
   payload,
@@ -32,6 +46,10 @@ export const Welcome = ({
   user?: PayloadRequest['user'];
 }) => {
   const adminRoute = payload.config.routes.admin;
+  const isAdmin = isAdminUser(user ?? null);
+  // Editors: the posts of their linked author (the ones they can edit), if any.
+  const authorId = isAdmin ? undefined : authorIdOfUser(user);
+  const steps = [WRITE[isAdmin ? 'admin' : 'editor'], ...STEPS];
   const name =
     user && 'name' in user && typeof user.name === 'string' && user.name.trim()
       ? user.name.trim().split(/\s+/)[0]
@@ -47,14 +65,30 @@ export const Welcome = ({
           <p className="xl-welcome__intro">
             From idea to published post in four steps.
           </p>
+          {!isAdmin && authorId === undefined ? (
+            <p className="xl-welcome__notice" role="status">
+              Your user isn’t linked to an author profile yet, so there are no
+              posts for you to edit. Ask an admin to link it (Users → Author)
+              and to create your post.
+            </p>
+          ) : null}
         </div>
         <div className="xl-welcome__actions">
-          <a
-            href={`${adminRoute}/collections/posts/create`}
-            className="btn btn--style-primary btn--size-medium xl-welcome__new"
-          >
-            New post
-          </a>
+          {isAdmin ? (
+            <a
+              href={`${adminRoute}/collections/posts/create`}
+              className="btn btn--style-primary btn--size-medium xl-welcome__new"
+            >
+              New post
+            </a>
+          ) : authorId !== undefined ? (
+            <a
+              href={`${adminRoute}/collections/posts/?where[author][equals]=${encodeURIComponent(authorId)}`}
+              className="btn btn--style-primary btn--size-medium xl-welcome__new"
+            >
+              Your posts
+            </a>
+          ) : null}
           <a
             href="/"
             target="_blank"
@@ -66,7 +100,7 @@ export const Welcome = ({
         </div>
       </div>
       <ol className="xl-welcome__steps">
-        {STEPS.map((step, index) => (
+        {steps.map((step, index) => (
           <li key={step.title} className="xl-welcome__step">
             <span className="xl-welcome__number" aria-hidden="true">
               {index + 1}

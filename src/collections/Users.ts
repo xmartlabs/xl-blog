@@ -175,7 +175,7 @@ export const Users: CollectionConfig = {
     },
     {
       // Not linked automatically on Google sign-in (an author with the same name may be a
-      // different person); admins set it. New posts preselect this author.
+      // different person); admins set it. Editors edit the posts with this author.
       name: 'author',
       type: 'relationship',
       relationTo: 'authors',
@@ -186,7 +186,7 @@ export const Users: CollectionConfig = {
       admin: {
         position: 'sidebar',
         description:
-          'This person’s author profile: new posts they create preselect it, and they can edit it and its posts. Set by admins.',
+          'This person’s author profile. Editors can edit the posts with this author, so set it before assigning them posts. Set by admins.',
       },
     },
     {
@@ -221,7 +221,7 @@ export const Users: CollectionConfig = {
       admin: {
         position: 'sidebar',
         description:
-          'Editors write posts and save drafts, and edit the posts, authors and media they created (or whose author is linked to them). Admins can edit everything, publish, unpublish and schedule posts, manage users and roles and categories, and delete content.',
+          'Editors edit the posts whose author is linked to them (the Author field) and save drafts, upload media and edit the files they uploaded, and change their own name. Admins create posts and authors, edit everything, publish, unpublish and schedule posts, manage users, roles and categories, and delete content.',
       },
     },
   ],

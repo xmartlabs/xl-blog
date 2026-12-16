@@ -2,7 +2,6 @@ import kebabCase from 'lodash/kebabCase.js';
 import type {
   CollectionBeforeChangeHook,
   CollectionConfig,
-  DefaultValue,
   FieldHook,
   PayloadRequest,
 } from 'payload';
@@ -15,14 +14,15 @@ import {
 
 import {
   admins,
-  adminsOrOwner,
+  adminsField,
+  adminsOrLinkedAuthor,
   authenticated,
   authenticatedOrPublished,
+  isAdminUser,
 } from '../access';
 import { postBlocks } from '../blocks';
 import { LINKABLE_COLLECTIONS } from '../components/rich-text/internal-links';
 import { createdByField, setCreatedBy } from '../lib/created-by';
-import { authorIdOfUser } from '../lib/default-author';
 import { onlyAdminsPublish, publishingForAdminsOnly } from '../lib/publishing';
 import { isValidThumbnailUrl } from '../lib/safe-url';
 import { slugify, toNoonUTC } from '../lib/slug';
@@ -134,6 +134,28 @@ const dropStaleReadingTime: CollectionBeforeChangeHook = ({
   return data;
 };
 
+/**
+ * Restoring a version as an editor keeps the post's current `author` and `createdBy`. Only
+ * admins may write them (field access), and on restore Payload drops a field the user may not
+ * write instead of keeping the stored value: the restore would then fail ("Author" is
+ * required) or clear `createdBy`. Collection hooks run after that field access check.
+ */
+const keepAdminFieldsOnRestore: CollectionBeforeChangeHook = ({
+  data,
+  originalDoc,
+  req,
+}) => {
+  if (!req.context?.isRestoringVersion || !req.user || isAdminUser(req.user)) {
+    return data;
+  }
+  for (const field of ['author', 'createdBy'] as const) {
+    if (data[field] === undefined && originalDoc?.[field] !== undefined) {
+      data[field] = originalDoc[field];
+    }
+  }
+  return data;
+};
+
 export const Posts: CollectionConfig = {
   slug: 'posts',
   admin: {
@@ -141,7 +163,7 @@ export const Posts: CollectionConfig = {
     defaultColumns: ['title', '_status', 'publishedDate', 'category', 'author'],
     listSearchableFields: ['title', 'slug', 'tags'],
     description:
-      'Drafts save automatically. Admins publish: Publish makes a post live; Schedule Publish (next to Publish) does it later. Editors can edit the posts they created or whose author is linked to them.',
+      'Drafts save automatically. Admins create posts and choose their author; editors edit the posts whose author is linked to them (Users → Author) and save drafts. Admins publish: Publish makes a post live; Schedule Publish (next to Publish) does it later.',
     livePreview: {
       url: ({ data }) => previewPath(data?.slug) ?? '',
     },
@@ -150,16 +172,22 @@ export const Posts: CollectionConfig = {
   defaultSort: '-publishedDate',
   access: {
     read: authenticatedOrPublished,
-    create: authenticated,
-    // Admins: any post. Editors: posts they created or whose author is linked to them
-    // (Users → Author), and never to publish (src/lib/publishing.ts).
-    update: publishingForAdminsOnly(adminsOrOwner('author')),
+    // Admins only (a duplicate is a create too): an admin creates the draft and assigns the
+    // author linked to the editor who writes it.
+    create: admins,
+    // Admins: any post. Editors: posts whose author is linked to them (Users → Author), and
+    // never to publish (src/lib/publishing.ts).
+    update: publishingForAdminsOnly(adminsOrLinkedAuthor('author')),
     delete: admins,
     readVersions: authenticated,
   },
   hooks: {
     beforeOperation: [onlyAdminsPublish],
-    beforeChange: [setCreatedBy, dropStaleReadingTime],
+    beforeChange: [
+      setCreatedBy,
+      keepAdminFieldsOnRestore,
+      dropStaleReadingTime,
+    ],
     afterChange: [revalidatePostAfterChange],
     afterDelete: [revalidateAfterDelete],
   },
@@ -260,16 +288,21 @@ export const Posts: CollectionConfig = {
       type: 'relationship',
       relationTo: 'authors',
       required: true,
-      // The author linked to the signed-in user (Users → Author), if any.
-      defaultValue: (({ user }) => authorIdOfUser(user)) as DefaultValue,
+      // No default: the admin creating the post picks the blogger's author on purpose (a
+      // preselected admin's own author would be easy to leave by mistake). It decides who
+      // can edit the post, so only admins set or change it.
+      access: {
+        create: adminsField,
+        update: adminsField,
+      },
       admin: {
         position: 'sidebar',
         description:
-          'Preselected with your own author profile when an admin has linked it to your user. Not in the list? Create it under Authors.',
+          'Who wrote the post. The user linked to this author (Users → Author) can edit it, so link the blogger’s user first. Only admins change it; new authors are added under Authors.',
       },
     },
     createdByField(
-      'The user who created the post. They can edit it (as can the user linked to its author). Set automatically; admins can change it.'
+      'The user who created the post. For information only: editors edit the posts whose author is linked to them. Set automatically; admins can change it.'
     ),
     {
       name: 'tags',

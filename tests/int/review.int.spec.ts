@@ -96,11 +96,17 @@ const postData = (title: string, extra: Record<string, unknown> = {}) => ({
 const createUser = async (
   email: string,
   roles: User['roles'],
-  password?: string
+  password?: string,
+  linkedAuthor?: number
 ) =>
   (await payload.create({
     collection: 'users',
-    data: { email, roles, password: password ?? `pw-${run}-${email}` },
+    data: {
+      email,
+      roles,
+      password: password ?? `pw-${run}-${email}`,
+      ...(linkedAuthor ? { author: linkedAuthor } : {}),
+    },
     context: ctx,
   })) as User;
 
@@ -117,7 +123,13 @@ beforeAll(async () => {
     context: ctx,
   });
   admin = await createUser(`review-admin-${run}@xmartlabs.com`, ['admin']);
-  editor = await createUser(`review-editor-${run}@xmartlabs.com`, ['editor']);
+  // Linked to `author`: editors edit the posts of their linked author (admins create them).
+  editor = await createUser(
+    `review-editor-${run}@xmartlabs.com`,
+    ['editor'],
+    undefined,
+    author.id
+  );
 });
 
 afterAll(async () => {
@@ -354,10 +366,17 @@ describe('raw HTML blocks', () => {
   });
 
   it('a draft with it saves, but renders sanitized', async () => {
-    const post = await payload.create({
+    // Only admins create posts; the editor writes the block in a draft.
+    const created = await payload.create({
       collection: 'posts',
+      data: postData(`Raw HTML draft ${run}`),
+      draft: true,
+      ...as(admin),
+    });
+    const post = await payload.update({
+      collection: 'posts',
+      id: created.id,
       data: {
-        ...postData(`Raw HTML draft ${run}`),
         content: rawHtml('<p>Hi</p><img src=x onerror="alert(1)">') as never,
       },
       draft: true,
@@ -387,7 +406,8 @@ describe('raw HTML blocks', () => {
 });
 
 describe('slugs and dates of new posts', () => {
-  // Editors save drafts; publishing and unpublishing (`draft: false`) are done by an admin.
+  // Admins create posts; editors save drafts; publishing and unpublishing (`draft: false`)
+  // are done by an admin.
   const save = (id: number, data: Record<string, unknown>, draft = true) =>
     payload.update({
       collection: 'posts',
@@ -402,7 +422,7 @@ describe('slugs and dates of new posts', () => {
       collection: 'posts',
       data: postData(`My ${run}`),
       draft: true,
-      ...as(editor),
+      ...as(admin),
     });
     expect(post.slug).toBe(`my-${run}`);
     // Autosave sends the stored slug back with the new title.
@@ -433,7 +453,7 @@ describe('slugs and dates of new posts', () => {
       collection: 'posts',
       data: postData(`Typed slug ${run}`),
       draft: true,
-      ...as(editor),
+      ...as(admin),
     });
     const custom = await save(post.id, { slug: `My Custom ${run}` });
     expect(custom.slug).toBe(`my-custom-${run}`);
@@ -451,7 +471,7 @@ describe('slugs and dates of new posts', () => {
         publishedDate: '2026-12-01T01:30:00.000Z',
       }),
       draft: true,
-      ...as(editor),
+      ...as(admin),
     });
     expect(post.publishedDate).toBe('2026-11-30T12:00:00.000Z');
   });
@@ -735,7 +755,7 @@ describe('author slugs (author pages are /authors/<kebab-case slug>/)', () => {
     const first = await payload.create({
       collection: 'authors',
       data: { name: 'Jane Doe', slug: `jane-doe-${run}` },
-      ...as(editor),
+      ...as(admin),
     });
     for (const slug of [
       `JaneDoe-${run}`,
@@ -747,7 +767,7 @@ describe('author slugs (author pages are /authors/<kebab-case slug>/)', () => {
           payload.create({
             collection: 'authors',
             data: { name: 'Jane Doe 2', slug },
-            ...as(editor),
+            ...as(admin),
           })
         )
       ).toMatch(/already uses the page/);
@@ -757,14 +777,14 @@ describe('author slugs (author pages are /authors/<kebab-case slug>/)', () => {
       collection: 'authors',
       id: first.id,
       data: { name: 'Jane Doe (edited)', slug: `jane-doe-${run}` },
-      ...as(editor),
+      ...as(admin),
     });
     expect(updated.slug).toBe(`jane-doe-${run}`);
     // Renaming another author onto the same page is refused too.
     const other = await payload.create({
       collection: 'authors',
       data: { name: 'John Doe', slug: `john-doe-${run}` },
-      ...as(editor),
+      ...as(admin),
     });
     expect(
       await fieldErrors(
@@ -772,7 +792,7 @@ describe('author slugs (author pages are /authors/<kebab-case slug>/)', () => {
           collection: 'authors',
           id: other.id,
           data: { slug: `janeDoe-${run}` },
-          ...as(editor),
+          ...as(admin),
         })
       )
     ).toMatch(/already uses the page/);
@@ -784,7 +804,7 @@ describe('author slugs (author pages are /authors/<kebab-case slug>/)', () => {
         payload.create({
           collection: 'authors',
           data: { name: 'Nobody', slug: '--_' },
-          ...as(editor),
+          ...as(admin),
         })
       )
     ).toMatch(/at least one letter or digit/);
@@ -796,7 +816,7 @@ describe('author slugs (author pages are /authors/<kebab-case slug>/)', () => {
       data: { name: 'Legacy Camel', slug: `legacyCamel${run}` },
       context: { ...ctx, legacyImport: true },
     });
-    // Imported authors have no `createdBy`: admins (or the linked user) edit them.
+    // Only admins edit authors.
     const saved = await payload.update({
       collection: 'authors',
       id: legacy.id,

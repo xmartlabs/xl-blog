@@ -1,6 +1,6 @@
-import type { Access, FieldAccess, PayloadRequest, Where } from 'payload';
+import type { Access, FieldAccess, PayloadRequest } from 'payload';
 
-import { authorIdOfUser } from '../lib/default-author';
+import { authorIdOfUser } from '../lib/linked-author';
 
 type MaybeUser = PayloadRequest['user'];
 
@@ -42,18 +42,27 @@ export const authenticatedField: FieldAccess = ({ req: { user } }) =>
   Boolean(user);
 
 /**
- * Update access by ownership. Admins: every document. Other signed-in users: the documents
- * they created (`createdBy`), plus, with `linkedAuthorPath`, those whose `linkedAuthorPath`
- * is the author an admin linked to the user (`users.author`; never derived from Google data).
- * Returned as a Where query, so the admin shows other documents read-only.
+ * Update access for the documents a user created (`createdBy`; media). Admins: every
+ * document. Returned as a Where query, so the admin shows other documents read-only.
  */
-export const adminsOrOwner =
-  (linkedAuthorPath?: string): Access =>
+export const adminsOrCreator: Access = ({ req: { user } }) => {
+  if (!user) return false;
+  if (isAdminUser(user)) return true;
+  return { createdBy: { equals: user.id } };
+};
+
+/**
+ * Update access for the documents whose `path` (a relationship to authors) is the author an
+ * admin linked to the user (`users.author`; never derived from Google data). Admins: every
+ * document. A user with no linked author gets none. Returned as a Where query, so the admin
+ * shows other documents read-only.
+ */
+export const adminsOrLinkedAuthor =
+  (path: string): Access =>
   ({ req: { user } }) => {
     if (!user) return false;
     if (isAdminUser(user)) return true;
-    const created: Where = { createdBy: { equals: user.id } };
-    const authorId = linkedAuthorPath ? authorIdOfUser(user) : undefined;
-    if (!linkedAuthorPath || authorId === undefined) return created;
-    return { or: [created, { [linkedAuthorPath]: { equals: authorId } }] };
+    const authorId = authorIdOfUser(user);
+    if (authorId === undefined) return false;
+    return { [path]: { equals: authorId } };
   };

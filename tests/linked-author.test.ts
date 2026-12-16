@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { authorIdOfUser } from '../src/lib/default-author';
+import { authorIdOfUser } from '../src/lib/linked-author';
 
 describe('authorIdOfUser', () => {
   it('returns the linked author id, as an id or populated', () => {

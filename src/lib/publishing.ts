@@ -9,8 +9,8 @@ import { APIError } from 'payload';
 import { isAdminUser } from '../access';
 
 /**
- * Only admins publish. Editors create posts and save drafts (autosave included); everything
- * that changes what is live is refused for any other signed-in user:
+ * Only admins publish. Editors save drafts (autosave included) of the posts assigned to them;
+ * everything that changes what is live is refused for any other signed-in user:
  *
  * - create with `_status: 'published'`;
  * - update with `_status: 'published'` (Publish; also what a scheduled publish job runs, as
@@ -79,6 +79,7 @@ export const onlyAdminsPublish: CollectionBeforeOperationHook = async ({
   };
 
   if (operation === 'create') {
+    // Only admins create posts (create access); kept in case that ever changes.
     if (op.data?._status === 'published' || op.publishSpecificLocale) deny();
     // Explicit, so a duplicate of a published post can't inherit its status.
     return { ...args, data: { ...(op.data ?? {}), _status: 'draft' } };

@@ -1,27 +1,25 @@
-import { type APIRequestContext, expect, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 
-import { apiAs, createDraft, deletePost, uniquePost } from './lib/api';
+import { createDraft, deletePost, uniquePost } from './lib/api';
 import { EDITOR_STATE } from './lib/env';
 
 /**
- * The admin panel's Preview button and Live Preview: an editor edits a draft's title and the
- * preview iframe (/next/preview/ → the post page in draft mode, LivePreviewPost) follows.
+ * The admin panel's Preview button and Live Preview: an editor edits the title of a draft an
+ * admin assigned to them, and the preview iframe (/next/preview/ → the post page in draft
+ * mode, LivePreviewPost) follows.
  */
 
 test.use({ storageState: EDITOR_STATE });
 
-let editor: APIRequestContext;
 let postId: number | undefined;
 const post = uniquePost('live-preview');
 
 test.beforeAll(async () => {
-  editor = await apiAs('editor');
-  postId = (await createDraft(editor, post)).id;
+  postId = (await createDraft(post)).id;
 });
 
 test.afterAll(async () => {
   if (postId) await deletePost(postId);
-  await editor.dispose();
 });
 
 test('the Preview button opens the draft through /next/preview/', async ({
