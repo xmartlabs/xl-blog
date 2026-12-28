@@ -1,0 +1,90 @@
+---
+title: How we helped a care team stay ahead of Medicaid coverage loss with Stedi
+subtitle: Checking coverage before billing, keeping renewal dates in view, and
+  what else you can build on the same API.
+permalink: stay-ahead-of-medicaid-coverage-loss-with-stedi
+featured: true
+date: 2026-12-28
+category: strategy
+thumbnail: /images/stedi-medicaid-coverage-cover.png
+tags:
+  - Healthtech
+  - Medicaid
+  - Stedi
+  - Eligibility
+  - Revenue Cycle
+author: felipe
+---
+A client had Medicaid when they enrolled in your program. Your team has been working with them for months. Then someone prepares the billing and finds out the coverage ended weeks ago.
+
+The work is already done. Now somebody has to find out what happened, whether the coverage can be restored, and whether those services can be billed at all.
+
+We worked on this problem with a care coordination platform. Its teams needed to answer two questions without leaving the product: can we bill Medicaid for this person, and is their coverage about to come up for renewal?
+
+## Coverage changes while nobody is looking
+
+Medicaid coverage isn't permanent. People have to renew it, and their circumstances change. Someone can lose it because they no longer qualify, or because a letter went to an old address and the paperwork never came back.
+
+The care team often has no way of knowing. A coverage status typed into a profile at enrollment is a snapshot, and it starts aging the same day. Unless someone checks again, the profile keeps saying "active" long after that stopped being true.
+
+You can ask staff to check each person by hand, but that work grows with every new client. It's also the first thing to slip in a busy week.
+
+## Where Stedi fits
+
+[Stedi](https://www.stedi.com/) is a healthcare clearinghouse with an API. It sits between your software and the payers, including state Medicaid programs. You send it a person's details, it asks the payer, and you get the answer back as structured data.
+
+What we like about Stedi is how modern it feels. Checking insurance has traditionally meant payer portals, phone calls or integrations built on decades-old formats. Stedi works like the other tools a product team already uses: a clean API, clear public documentation and a test mode you can try before going live. Our engineers could spend their time on what the care team sees, instead of on how each payer's system talks.
+
+## What we built: a head start for care workers
+
+Care workers are there to help people. Every hour spent chasing a coverage status is an hour they don't spend with a client. So we started from a simple idea: the platform should keep an eye on coverage, so workers always know where each client stands and have time to help.
+
+**They know where a client stands from day one.** Coverage is checked during intake, while the worker is still getting to know the person. No member ID at hand? The platform can search by name and date of birth instead. A gap that used to surface at billing can now be part of the first conversation.
+
+**They can reach out before the deadline.** When the payer shares a renewal date, it's right there on the client's profile and in the team's reports. A worker can see who is coming up, pick up the phone and help with the paperwork while the client is still covered. For that client, it can mean keeping their coverage instead of having to win it back.
+
+**They hear about it when something changes.** Every month, the platform goes back and checks existing Medicaid clients again. If someone has lost coverage, the worker assigned to them gets an alert. Nobody has to remember to look, and a client doesn't have to find out at their next appointment.
+
+That's the part of this project we're proudest of. The technology keeps track, and the worker gets to do what software can't: call someone they know and help them through it.
+
+It also gives the billing team firmer ground, since they can check coverage before they bill. An active result isn't a promise that a specific service will be paid, but it's a much better starting point than a status someone typed in months ago.
+
+## Testing without real patient data
+
+Healthcare integrations are awkward to test. You need realistic responses, and you can't go around using real patient records to get them.
+
+Stedi's [test mode](https://www.stedi.com/docs/healthcare/test-mode) helps with that. With a test API key you can send mock eligibility requests, for free, and get realistic responses with no patient data in them. That means a team can build the screens and the error handling before a real check goes out.
+
+It has limits you should plan around. Eligibility checks in test mode only accept [Stedi's predefined requests](https://www.stedi.com/docs/healthcare/api-reference/mock-requests-eligibility-checks), so you can't invent your own patient or pick any payer. Batch checks aren't supported there either. You'll still need your own automated tests, and a careful first run against the real payer.
+
+## What changed for the team
+
+The biggest change is timing. The team used to be able to discover a coverage problem while billing, when the work was already done. Now they can catch it at intake, before a renewal date or after a monthly recheck.
+
+That changes the conversation too. "Your renewal is coming up, do you need help with it?" is a much better call to make than "you lost your coverage and we didn't notice."
+
+## What we'd tell you before you start
+
+**Look at real responses early.** Payers don't all fill in the same fields. In our case, the coverage dates weren't in the plan-level field where we expected them. They were inside the individual benefit entries, and we had to change how we read them.
+
+**Clean up names before sending them.** Accents and special characters can get in the way of a match. We convert "Muñoz" to "Munoz" in the request and keep the original spelling in the product.
+
+**Separate "not covered" from "we couldn't check".** A failed lookup might only mean a typo in the member ID. If your product shows both cases the same way, people will stop trusting it.
+
+## What else you can do with Stedi
+
+This project uses eligibility checks. The same platform covers more of the path from first contact to payment:
+
+* **Find coverage nobody told you about.** [Insurance discovery](https://www.stedi.com/docs/healthcare/insurance-discovery) searches for active coverage using a person's demographic details. Results need a manual review, and it can miss coverage that exists.
+* **Work out who pays first.** [Coordination of benefits checks](https://www.stedi.com/docs/healthcare/coordination-of-benefits) look for overlapping plans and which one is primary. They don't support Medicare plans.
+* **Submit claims.** You can [send professional, dental and institutional claims](https://www.stedi.com/docs/healthcare/claims-processing-workflows-overview) from your own product.
+* **Follow a claim after it's sent.** Real-time claim status requests ask the payer where a claim stands.
+* **Read payments and denials as data.** Electronic remittance advice (ERA) shows what was paid, what was adjusted and why, so you can match payments to claims or flag denials for follow-up.
+
+You don't need all of it on day one. Eligibility is a good place to start, because it's useful by itself and everything after it depends on knowing who is covered.
+
+## Let's talk
+
+If your team is still finding out about coverage problems at billing time, tell us how you handle it today. We can help you work out which checks are worth automating first.
+
+[Schedule a discovery call](https://xmartlabs.com/contact)
